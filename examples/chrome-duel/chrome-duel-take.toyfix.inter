@@ -1,0 +1,21 @@
+version: 1
+physics_engine: bullet3
+physics:
+  sunbolt:
+    body: dynamic
+    box: 0.54 0.24 0.24
+    # The arcade bolt flies level. Its starting speed is editable in Body settings.
+    linear_factor: 1 0 0
+  # Each shoulder and its hanging forearm fall together.
+  pauldron0:
+    body: dynamic
+    box: 0.55 0.43 0.83
+    extra_box: 0.46 1.22 0.58 -0.50 -0.81 0.12
+  pauldron1:
+    body: dynamic
+    box: 0.55 0.43 0.83
+    extra_box: 0.46 1.22 0.58 0.50 -0.81 0.12
+rules:
+  recoil:
+    when: start
+    do: play kickback redline

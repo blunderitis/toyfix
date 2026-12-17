@@ -1,0 +1,64 @@
+TOYFIX_MATERIALS 1
+material "deck" ""
+property "baseColor" 3 0.25 0.319999993 0.400000006
+property "diffuseMap" 1 0
+property "normalMap" 1 0
+property "opacityMap" 1 0
+property "shininess" 1 32
+property "specularMap" 1 0
+material "glass" ""
+property "baseColor" 3 0.119999997 0.75999999 0.980000019
+property "diffuseMap" 1 0
+property "normalMap" 1 0
+property "opacityMap" 1 0
+property "shininess" 1 32
+property "specularMap" 1 0
+material "iron" ""
+property "baseColor" 3 0.104999997 0.140000001 0.209999993
+property "diffuseMap" 1 0
+property "normalMap" 1 0
+property "opacityMap" 1 0
+property "shininess" 1 32
+property "specularMap" 1 0
+material "mint" ""
+property "baseColor" 3 0.129999995 0.959999979 0.730000019
+property "diffuseMap" 1 0
+property "normalMap" 1 0
+property "opacityMap" 1 0
+property "shininess" 1 32
+property "specularMap" 1 0
+material "pearl" ""
+property "baseColor" 3 0.829999983 0.879999995 0.860000014
+property "diffuseMap" 1 0
+property "normalMap" 1 0
+property "opacityMap" 1 0
+property "shininess" 1 32
+property "specularMap" 1 0
+material "petrol" ""
+property "baseColor" 3 0.0250000004 0.400000006 0.479999989
+property "diffuseMap" 1 0
+property "normalMap" 1 0
+property "opacityMap" 1 0
+property "shininess" 1 32
+property "specularMap" 1 0
+material "saffron" ""
+property "baseColor" 3 1 0.629999995 0.0549999997
+property "diffuseMap" 1 0
+property "normalMap" 1 0
+property "opacityMap" 1 0
+property "shininess" 1 32
+property "specularMap" 1 0
+material "vermilion" ""
+property "baseColor" 3 0.939999998 0.129999995 0.0599999987
+property "diffuseMap" 1 0
+property "normalMap" 1 0
+property "opacityMap" 1 0
+property "shininess" 1 32
+property "specularMap" 1 0
+material "violet" ""
+property "baseColor" 3 0.430000007 0.170000002 0.680000007
+property "diffuseMap" 1 0
+property "normalMap" 1 0
+property "opacityMap" 1 0
+property "shininess" 1 32
+property "specularMap" 1 0
