@@ -130,11 +130,11 @@ app-signing key option on first enrollment, and upload the signed AAB.
 
 **Ctrl+Shift+O** opens the workspace navigator. Browse with arrows, go up a directory with Backspace, open with Enter or double-click, and use **W** or right-click to set the workspace to a folder or a file?s containing folder. **Ctrl+F** filters the current listing. **Ctrl+O** opens the native file chooser. If it is unavailable on Linux, ToyFix opens an inline scene picker with Project, Home and Volumes shortcuts. Double-click or press Enter to open an entry, or use Ctrl+L to enter a path.
 
-Open the [gimbal lock bench](examples/gimbal-lock/gimbal.toyfix) and press **F5**. Try **T** to move the pointer, **L** to align two rotation axes, then **T** to repeat the same stroke at lock. **U** runs the Scheme recovery. **F4** opens the walkthrough. Press **V** to look through the mounted camera and **G** to track a beacon. Repeat the pass with the rings locked to see the shot drift. From home, press **D** for two near-lock takes: both reach the same final framing, but a 300 ms delay on one ring spoils the second crossing.
+Open the [gimbal lock bench](examples/gimbal-lock/gimbal.toyfix) and press **F5**. Try **T** to move the pointer, **L** to align two rotation axes, then **T** to repeat the same stroke at lock. **U** runs the Scheme recovery. **F4** opens the walkthrough. Press **V** to look through the mounted camera and **G** to track a beacon. Repeat the pass with the rings locked to see the shot drift. From home, press **D** for two near-lock passes. Both reach the same final framing, but a 300 ms delay on one ring spoils the second crossing.
 
 Try the CRT buttons in [Scheme](examples/crt-buttons/scheme/buttons.toyfix) or [YAML](examples/crt-buttons/yaml/buttons.toyfix). Press **F5** and operate the buttons with the mouse or the **Up/Down** keys. Both inputs use the same signals. Press advances or reverses the screen through three project materials. Release returns the button.
 
-Open the [Scheme gate](examples/inspection-gate/scheme/gate.toyfix) or the [YAML gate](examples/inspection-gate/yaml/gate.toyfix). Press **F5** to watch the gate cycle. The parcel departs on clip completion and a named timer resets it at the outlet. **P** pauses and shows pending timers. **F8** advances one simulation step. **F10** opens the live project console. **F4** shows the experiment in the viewport. In the editor, select the barrier and press **O E** to edit its shared paint. See the [scripting guide](docs/index.html#scripting).
+Open the [Scheme gate](examples/inspection-gate/scheme/gate.toyfix) or the [YAML gate](examples/inspection-gate/yaml/gate.toyfix). Press **F5** to watch the gate cycle. The parcel departs on clip completion and a named timer resets it at the outlet. **P** pauses and shows pending timers. **F8** advances one simulation step. **F10** opens the live project console. **F4** shows the experiment in the viewport. In the editor, select the barrier and press **O E** to edit its shared paint. See the [scripting guide](https://toyfix.org/guide/#scripting).
 
 ## Export and preview
 
@@ -170,7 +170,7 @@ Base Color to export it. Untextured materials use their viewport diffuse color.
 Phong uses scene lights when present and a camera-relative fallback otherwise.
 
 - In Select mode, click a visible mesh to select it. Double-click the bottom Orbit button or press **Alt+1** to enter Select. The title bar shows the mesh and its shader.
-- Press **F1** to open the [ToyFix guide](docs/index.html) in your browser.
+- Press **F1** or choose **Project → Help** to open the [online ToyFix guide](https://toyfix.org/guide/) in your browser. Internet access is required.
 - Press **F2** to rename the selected node in the upper-left callout. **Enter**
   confirms and **Esc** cancels.
 - **Ctrl+Z** undoes scene edits and viewport changes. **Ctrl+Y** or **Ctrl+Shift+Z** redoes them.
@@ -225,13 +225,13 @@ Phong uses scene lights when present and a camera-relative fallback otherwise.
   A selected mesh's named material appears in the stack once, even when shared.
   Tap the camera icon between the arrows on the movie timeline to see which camera renders the current frame. Cut to the view you are inspecting, or choose **Clear cut here** at an existing cut.
   Look through a camera and press **C** to cut to it at the playhead, **Shift+C** to
-  remove the cut, or **F12** to preview the movie camera and its timeline cuts. **<** and **>** cycle cameras and **V** toggles between the free viewport and the last camera viewed. The first toggle uses the first camera node. With no camera nodes, V stays in the viewport. While looking through a camera node, Shift+middle-drag pans the camera, middle-drag or Alt+left-drag orbits it, and the wheel or PgUp/PgDn zooms it. F and Home frame the selection or scene. These edits affect the saved shot and support undo. Movie export follows timeline cuts. In the free viewport, **C** captures the framing as a scene camera and cuts to it. A multiple selection lists clips for all selected nodes, with each target beside its clip name.
+  remove the cut, or **F12** to preview the movie camera and its timeline cuts. **<** and **>** cycle cameras and **V** toggles between the free viewport and the last camera viewed. The first toggle uses the first camera node. With no camera nodes, V stays in the viewport. While looking through a camera node, Shift+middle-drag pans the camera, middle-drag or Alt+left-drag orbits it, and the wheel or PgUp/PgDn zooms it. F and Home frame the selection or scene. These edits affect the saved shot and support undo. Video export follows the movie’s camera cuts. In the free viewport, **C** captures the framing as a scene camera and cuts to it. A multiple selection lists clips for all selected nodes, with each target beside its clip name.
   From any view, **O**, then **C** opens clips for the selection. Choose **New clip...**, type a
   name, and press **Enter**. The clip opens at local frame zero. Scrub, pose
   with M/R/S, and press **K** to set keys. **Esc** returns to the movie.
   Double-click a library row or press **Enter** to inspect its source.
   Drag a row onto the movie ruler, or press **Shift+Enter** to place it at
-  the movie playhead. **F6** opens the recording set. Click rows or use Up/Down and Space to choose actors. Enter applies the set and Esc cancels. During a Shift+F5 run, **Enter** adds a recording to the library and selects it.
+  the movie playhead. **F6** opens the recording set. Click rows or use Up/Down and Space to choose actors. Enter applies the set and Esc cancels. During a **Shift+F5** recording, **Enter** keeps the take in the library. Press **Shift+Enter** to place it at the movie playhead.
   Use the wheel over the ruler to zoom and middle-drag to pan. Drag either
   amber render marker to move it, or click it to type its frame. Drag a key or cut to retime it, or select it and press **Enter** for an exact frame.
   Drag the playhead to seek. Use its play button or **Space** to play or pause.
@@ -267,12 +267,25 @@ Choose **Physics > Release cue** (**O**, **L**) with one target selected to rele
 
 Drag the orange handles or select a value for exact entry with the keyboard or on-screen keypad. **Up/Down** and **Enter** navigate the inspector. **Back** or **Esc** returns one level. Each choice, confirmed number, or completed drag takes effect immediately and can be undone. Tap **×** or press **X** to close the inspector from any level. **Save** writes the edits to the project. Use the gamepad button or **F5** to test. Click the crate to push it, or select it before entering Interactive mode and press **Enter**. In a recording, **Enter** keeps the take.
 
+### Clips, takes, movies and videos
+
+| Term | Meaning in ToyFix |
+|---|---|
+| **Clip** | Keyframed animation of a node’s transform or a material’s properties. Camera movement uses a transform clip. |
+| **Take** | A physics recording with per-frame samples of motion and any recorded material properties. You can inspect the samples but cannot edit individual poses. |
+| **Movie** | The arrangement of clips, takes and camera cuts on the main timeline. |
+| **Video** | The MP4 file ToyFix renders from the movie’s chosen frame range. |
+
+For a domino scene, record the falling tiles as a **take** and key the camera
+move in a **clip**. Place both on the [movie timeline](https://toyfix.org/guide/#timeline)
+to play them together. Export the **video** to share the result.
+
 ### Keyframe animation
 
 Save writes node and material keys to `scene.toyfix.animation.yaml`. Node
 keys store local translation, Euler rotation, and scale at absolute frames.
 Each outgoing node segment can be linear, smooth, or hold. Material properties
-interpolate linearly between their own keys. See the [guide](docs/index.html#timeline)
+interpolate linearly between their own keys. See the [guide](https://toyfix.org/guide/#timeline)
 for editing and the sidecar format.
 
 ### Materials, lights, and cameras
@@ -283,12 +296,12 @@ stool project includes Ochre, Slate, and Scanlines. Its `studio-stool.toyfix.mat
 shows how to reference reusable presets. Press **O**, then **C** on a mesh to create or open a shared material clip. Choose a property row, press **K** at a local frame, type its value and confirm with **Enter**. **E** edits an existing key. For RGB or RGBA values, click **[color picker]** or press **Tab** in the value editor. The picker opens in HSV. **M** switches to RGB. Store reusable colors in the project palette. **Shift+Enter** in the clip browser places the clip on the movie timeline. The startup workbench has a placed Phong color clip named **Patina**. MCP also creates point, directional, spot, and area
 lights and captures the viewport into scene cameras. The exported video follows
 timeline cuts and uses the first camera node before the first cut. See the
-[guide](docs/index.html#stage) for the controls and [MCP tools](docs/index.html#codex).
+[guide](https://toyfix.org/guide/#stage) for the controls and [MCP tools](https://toyfix.org/guide/#codex).
 
 ### Rigged characters
 
 Drop FBX files onto the viewport or choose one with **Ctrl+O** to import its mesh hierarchy, diffuse
-textures, and skeletal takes into the current scene. The imported group goes
+textures, and skeletal clips into the current scene. The imported group goes
 under the active node, or at the scene root if nothing is selected. Files dropped together share that parent. Embedded
 textures and images beside the FBX are supported. ToyFix copies them into
 `fbx-assets/` alongside the project and stores relative paths on save.
@@ -296,15 +309,15 @@ textures and images beside the FBX are supported. ToyFix copies them into
 You can also import one skinned FBX or Blender project with MCP `add_character`.
 That command uses Blender to convert
 the file in the background. New characters hold the first sample of their first
-take as their default pose. To animate one, select it, press **O**, then **C**, highlight a
+skeletal clip as their default pose. To animate one, select it, press **O**, then **C**, highlight a
 skeletal clip and press **Shift+Enter** to place it at the playhead. **Delete**
 removes a selected strip while keeping its source clip. Through MCP, use
-`set_character_clip` to place a take, trim its source samples, or loop it.
+`set_character_clip` to place a skeletal clip, trim its source samples, or loop it.
 Diffuse images connected directly to Principled BSDF Base Color import with the
 active UV map. If a legacy Blender file contains an unlinked image, pass its
 datablock name as `diffuse_image`. ToyFix stores the converted texture alongside
 the scene assets and uses a relative path.
-The startup scene uses the Walk take from the CC0 `models/zombie.fbx` and the
+The startup scene uses the Walk skeletal clip from the CC0 `models/zombie.fbx` and the
 packed `Zombie.png` image and UVs from `models/Zombie.blend`.
 
 ### Launch an Interactive project

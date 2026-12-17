@@ -111,6 +111,7 @@ struct SkinPlacement {
     bool loop = false;
 };
 
+struct TapClip { int target; std::string clip; };
 struct ReleaseCue { int frame = -1; std::string contact; };
 
 struct NodeTracking {
@@ -141,6 +142,7 @@ struct Object {
     std::optional<SkinPlacement> skinPlacement;
     std::optional<Light> light;
     std::vector<Matrix> cameraProjections;
+    std::optional<TapClip> tap;
     std::optional<ReleaseCue> release;
     NodeTracking tracking;
     bool spline = false;
@@ -223,6 +225,7 @@ struct Sequence {
 };
 
 struct Scene {
+    static constexpr int maxMovieDimension = 16384;
     ProjectLanguage language = ProjectLanguage::legacy;
     int width, height, start, end;
     double fps;
@@ -241,7 +244,9 @@ struct Scene {
     std::string inspectionCameraLabel() const;
     std::optional<ClipPlacement> previewClip; // Editor audition, in local frames.
     int clipDuration(const ClipPlacement& placement) const;
-    void validateSequence() const;
+    void validateSequence(const fs::path& source = {}) const;
+    // Return the previous clip times for undo.
+    decltype(clips) setFrameRate(double rate);
     void syncSequenceMaterials();
     Matrix sequencePose(const Object& node, int frame) const;
     void readSequence(std::istream& in);

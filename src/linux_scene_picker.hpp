@@ -1,6 +1,7 @@
 #pragma once
 #include <SDL3/SDL.h>
 #include <bitgui/tree_navigator.hpp>
+#include <bitgui/text_pad.hpp>
 #include <filesystem>
 #include <optional>
 
@@ -19,10 +20,13 @@ class LinuxScenePicker {
     size_t caret = 0;
     std::string text, message;
     bitgui::TreeNavigator tree;
+    bitgui::TextPad pathPad;
+    bitgui::CalloutRow cancelRow;
     std::vector<Row> rows;
     bitgui::TreeModel model() const;
     void list(Path directory, bool volumes);
     bool accepts(const Path &path) const;
+    bool collecting() const { return extensions.empty(); }
 
   public:
     LinuxScenePicker(SDL_Window *window, Path project, std::vector<std::string> extensions, Path saveName = {});

@@ -93,14 +93,6 @@ extern "C" JNIEXPORT void JNICALL Java_dev_mandala_toyfix_ToyFixActivity_documen
     androidDocumentResult(static_cast<AndroidPicker>(mode), std::move(result));
 }
 
-bool showAndroidHelp() {
-    Documents d;
-    d.env->CallVoidMethod(d.object,d.method("showHelp","()V"));
-    if (!d.env->ExceptionCheck()) return true;
-    d.env->ExceptionClear();
-    return false;
-}
-
 bool isAndroidDocument(const fs::path &path) {
     static const fs::path documentRoot = [] {
         Documents d;

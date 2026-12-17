@@ -9,4 +9,5 @@ struct RecordCandidates {
     std::set<std::string> resolve(const RecordSet& choice) const;
 };
 RecordCandidates recordCandidates(const Scene&, const fs::path&, const InteractiveSpec&, std::optional<PhysicsEngine>);
-void writeInteractiveSidecar(const fs::path& original, const fs::path& staged, const RecordSet* changedSet);
+void writeInteractiveSidecar(const fs::path& original, const fs::path& staged, const RecordSet* changedSet,
+                             const AssetCopy& copyShader = {});

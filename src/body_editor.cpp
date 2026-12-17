@@ -12,7 +12,8 @@ constexpr const char *shapes[] = {"Box", "Sphere", "Capsule", "Cylinder", "Plane
 constexpr const char *bodies[] = {"static", "kinematic", "dynamic", "switchable", "none"};
 constexpr bitgui::Color cyan{.18f, .9f, .93f}, orange{1, .65f, .15f};
 } // namespace
-BodyEditor::BodyEditor(const Object &node, const BodySettings *inherited) : name(node.name) {
+BodyEditor::BodyEditor(const Object &node, const BodySettings *inherited, bool supportsLocks)
+    : name(node.name), supportsLocks(supportsLocks), parented(node.parent >= 0 && !node.skin) {
     fitted = {.01f, .01f, .01f};
     for (const auto &batch : node.batches)
         for (const auto &vertex : batch.vertices)
@@ -53,6 +54,8 @@ float BodyEditor::value(Field f) const {
         return draft.effectiveRestitution();
     if (f == Field::density)
         return draft.effectiveDensity();
+    if (f >= Field::offsetX) return draft.extraBox->offset[int(f) - int(Field::offsetX)];
+    if (f >= Field::boxX) return draft.extraBox->size[int(f) - int(Field::boxX)];
     if (f >= Field::spinX) return draft.angularVelocity.value_or(V{})[int(f) - int(Field::spinX)];
     if (f >= Field::velocityX) return draft.velocity.value_or(V{})[int(f) - int(Field::velocityX)];
     return draft.push.value_or(V{})[int(f) - int(Field::pushX)];
@@ -67,6 +70,10 @@ void BodyEditor::set(Field f, float v) {
         draft.restitution = v;
     else if (f == Field::density)
         draft.density = v;
+    else if (f >= Field::offsetX)
+        draft.extraBox->offset[int(f) - int(Field::offsetX)] = v;
+    else if (f >= Field::boxX)
+        draft.extraBox->size[int(f) - int(Field::boxX)] = v;
     else if (f >= Field::velocityX) {
         const bool spin = f >= Field::spinX;
         auto& motion = spin ? draft.angularVelocity : draft.velocity;
@@ -99,12 +106,19 @@ std::vector<BodyEditor::Row> BodyEditor::rows() const {
             row(std::string("Shape   ") + shapes[int(draft.shape)]);
             if (draft.shape != Shape::plane)
                 row("Dimensions");
+            if (draft.shape != Shape::plane)
+                row(draft.extraBox ? "Extra box" : "Add extra box");
             row("Properties");
             if (draft.body == "dynamic" || draft.body == "switchable")
                 row("Push");
             if (draft.body == "dynamic") row("Starting motion");
             if (draft.supportsSensor()) r.push_back({draft.isSensor() ? "Sensor   On" : "Sensor   Off", {}, true});
+            if (draft.body == "dynamic") row(supportsLocks ? "Axis locks" : "Axis locks (Bullet3)");
         }
+        break;
+    case Page::detach:
+        row(std::string("Clear parent + ") + bodies[pendingBody]);
+        row("Back");
         break;
     case Page::body:
         for (auto b : bodies)
@@ -129,6 +143,25 @@ std::vector<BodyEditor::Row> BodyEditor::rows() const {
         field("Friction", Field::friction);
         field("Bounce", Field::bounce);
         field("Density", Field::density);
+        row("Back");
+        break;
+    case Page::locks:
+        for (bool rotate : {false, true}) {
+            const auto factors = (rotate ? draft.angularFactor : draft.linearFactor).value_or(BodySettings::freeAxes);
+            for (int axis = 0; axis < 3; ++axis) {
+                const float v = factors[axis];
+                const std::string state = v == 0 ? "Locked" : v == 1 ? "Free" : bitgui::formatHudNumber(v);
+                row(std::string(rotate ? "Rotate " : "Move ") + "XYZ"[axis] + "   " + state);
+            }
+        }
+        row("Back");
+        break;
+    case Page::extraSize:
+    case Page::extraOffset:
+        for (int i = 0; i < 3; ++i)
+            field(std::string(page == Page::extraSize ? "Size " : "Offset ") + "XYZ"[i], handleField(i));
+        row(page == Page::extraSize ? "Edit offset" : "Edit size");
+        row("Remove extra box");
         row("Back");
         break;
     case Page::motion:
@@ -156,20 +189,31 @@ BodyEditor::Action BodyEditor::activate() {
         pad.emplace(value(*r.field));
         error.clear();
     } else if (r.label == "Back")
-        show(Page::main);
-    else if (page == Page::body) {
-        draft.body = bodies[cursor];
-        if (draft.isSensor() && !draft.supportsSensor()) draft.sensorOverride = false;
-        if (draft.body != "dynamic") {
-            draft.velocity.reset();
-            draft.angularVelocity.reset();
+        show(page == Page::detach ? Page::body : Page::main);
+    else if (page == Page::body || page == Page::detach) {
+        const bool detach = page == Page::detach;
+        const std::string type = bodies[detach ? pendingBody : cursor];
+        if (parented && !detach && type != "static" && type != "none") {
+            pendingBody = cursor;
+            show(Page::detach);
+            error = type + " needs a root object. Clear parent and keep the current world pose?";
+            return Action::stay;
         }
+        draft.body = type;
+        if (draft.body == "none") draft.extraBox.reset();
+        if (draft.isSensor() && !draft.supportsSensor()) draft.sensorOverride = false;
+        if (draft.body != "dynamic") draft.clearDynamicMotion();
         if (draft.body == "static" || draft.body == "kinematic")
             draft.push.reset();
         show(Page::main);
+        if (detach) return Action::clearParent;
     } else if (page == Page::shape) {
         auto s = Shape(cursor);
         if (s != draft.shape) {
+            if (s == Shape::plane && draft.extraBox) {
+                error = "Remove the extra box before choosing a plane";
+                return Action::stay;
+            }
             draft.shape = s;
             if (draft.isSensor() && !draft.supportsSensor()) draft.sensorOverride = false;
             fitShape();
@@ -182,14 +226,35 @@ BodyEditor::Action BodyEditor::activate() {
             show(Page::shape);
         else if (r.label == "Dimensions")
             show(Page::size);
-        else if (r.label == "Properties")
+        else if (r.label == "Add extra box" || r.label == "Extra box") {
+            if (!draft.extraBox) {
+                draft.extraBox = BodySettings::Box{fitted, {0, -fitted[1], 0}};
+                draft.removedExtraBox = false;
+            }
+            show(Page::extraOffset);
+        } else if (r.label == "Properties")
             show(Page::properties);
         else if (r.sensorToggle)
             draft.sensorOverride = !draft.isSensor();
         else if (r.label == "Starting motion")
             show(Page::motion);
-        else
+        else if (r.label == "Push")
             show(Page::push);
+        else if (supportsLocks)
+            show(Page::locks);
+        else
+            error = "Axis locks require Bullet3";
+    } else if (page == Page::locks) {
+        auto& factor = cursor < 3 ? draft.linearFactor : draft.angularFactor;
+        if (!factor) factor = BodySettings::freeAxes;
+        float& axis = (*factor)[cursor % 3];
+        axis = axis == 0 ? 1 : 0;
+    } else if (editingBox()) {
+        if (r.label == "Remove extra box") {
+            draft.extraBox.reset();
+            draft.removedExtraBox = true;
+            show(Page::main);
+        } else show(page == Page::extraSize ? Page::extraOffset : Page::extraSize);
     } else if (page == Page::size)
         fitShape();
     else if (page == Page::push)
@@ -252,7 +317,7 @@ BodyEditor::Action BodyEditor::key(SDL_Keycode k) {
     if (k == SDLK_ESCAPE) {
         if (page == Page::main)
             return Action::close;
-        show(Page::main);
+        show(page == Page::detach ? Page::body : Page::main);
     }
     auto n = rows().size();
     if (k == SDLK_UP)
@@ -287,60 +352,83 @@ void BodyEditor::layout(int w, int h, const Matrix &pose, const Camera &cam) {
     view = {0, 0, w, h};
     auto origin = projectMeshPoint({}, clip, view);
     int pw = std::min(184, w);
-    rowHeight = std::clamp((h - 24) / 9, 1, 36);
+    const int panelRows = 10; // Title plus the longest dynamic body menu.
+    rowHeight = std::clamp((h - 24) / panelRows, 1, 36);
     int x = origin ? int(origin->x) + (origin->x + 80 + pw < w ? 80 : -80 - pw) : 6;
     x = std::clamp(x, 0, std::max(0, w - pw));
-    int top = std::clamp(origin ? int(origin->y) + 3 * rowHeight : h - 4, std::min(h, 8 * rowHeight), h);
+    int top = std::clamp(origin ? int(origin->y) + 3 * rowHeight : h - 4, std::min(h, panelRows * rowHeight), h);
     panel = {std::max(0, x), top - rowHeight, pw, rowHeight};
     keypad = {panel.x, panel.y - 5 * rowHeight, pw, 4 * rowHeight};
     handles = {};
-    if (pad || (page != Page::size && page != Page::push))
-        return;
-    if (page == Page::size) {
-        int count = draft.shape == Shape::box ? 3 : draft.shape == Shape::sphere ? 1 : 2;
-        for (int i = 0; i < count; ++i) {
-            V tip{};
-            tip[i] = draft.size[i] * (draft.shape == Shape::box || i == 1 ? .5f : 1.f);
-            handles[i] = projectMeshPoint(tip, clip, view);
+    if (pad || (page != Page::size && page != Page::push && !editingBox())) return;
+    const int count = page != Page::size || draft.shape == Shape::box ? 3 : draft.shape == Shape::sphere ? 1 : 2;
+    for (int i = 0; i < count; ++i) {
+        V tip{};
+        float factor = 1;
+        if (page == Page::push) {
+            tip = push;
+            tip[i] += .3f;
+        } else if (editingBox()) {
+            tip = draft.extraBox->offset;
+            tip[i] += draft.extraBox->size[i] * .5f;
+            if (page == Page::extraSize) factor = .5f;
+        } else {
+            factor = draft.shape == Shape::box || i == 1 ? .5f : 1.f;
+            tip[i] = draft.size[i] * factor;
         }
-    } else {
-        V tip = draft.push.value_or(V{});
-        const auto &m = pushClip;
-        // Keep component handles separated even for a zero impulse.
-        for (int i = 0; i < 3; ++i) {
-            auto p = tip;
-            p[i] += .3f;
-            handles[i] = projectMeshPoint(p, m, view);
+        const auto& matrix = page == Page::push ? pushClip : clip;
+        handles[i] = projectMeshPoint(tip, matrix, view);
+        // Project a small change at the actual handle, including the box's local offset.
+        constexpr float step = .01f;
+        tip[i] += step * factor;
+        const auto next = projectMeshPoint(tip, matrix, view);
+        if (!handles[i] || !next) {
+            handles[i].reset();
+            continue;
         }
+        handleSlope[i] = {(next->x - handles[i]->x) / step, (next->y - handles[i]->y) / step};
     }
+}
+BodyEditor::Field BodyEditor::handleField(int axis) const {
+    Field first = Field::sizeX;
+    if (page == Page::push) first = Field::pushX;
+    if (page == Page::extraSize) first = Field::boxX;
+    if (page == Page::extraOffset) first = Field::offsetX;
+    return Field(int(first) + axis);
+}
+void BodyEditor::revert() {
+    draft = applied;
+    show(Page::main);
 }
 void BodyEditor::draw(bitgui::Canvas &c) {
     outline.clear();
-    auto segment = [&](V a, V b, bitgui::Color color = cyan) {
+    auto segment = [&](V a, V b, Page target = Page::size) {
         auto p = projectMeshPoint(a, clip, view), q = projectMeshPoint(b, clip, view);
         if (p && q) {
-            c.line(p->x, p->y, q->x, q->y, 1.5f, color);
-            outline.emplace_back(*p, *q);
+            c.line(p->x, p->y, q->x, q->y, 1.5f, target == Page::size ? cyan : orange);
+            outline.push_back({*p, *q, target});
             if(!pad && page==Page::main && draft.shape!=Shape::plane)
-                c.strokeTooltip(p->x,p->y,q->x,q->y,9,"Edit collider dimensions");
+                c.strokeTooltip(p->x,p->y,q->x,q->y,9,target == Page::size ? "Edit collider dimensions" : "Edit extra box offset");
+        }
+    };
+    auto drawBox = [&](V size, V center, Page target) {
+        for (int i = 0; i < 8; ++i) {
+            V p = center;
+            for (int axis = 0; axis < 3; ++axis)
+                p[axis] += (i & (1 << axis) ? .5f : -.5f) * size[axis];
+            for (int axis = 0; axis < 3; ++axis) {
+                if (i & (1 << axis)) continue;
+                auto q = p;
+                q[axis] += size[axis];
+                segment(p, q, target);
+            }
         }
     };
     if (draft.body != "none") {
         const auto &s = draft.size;
         if (draft.shape == Shape::box || draft.shape == Shape::plane) {
-            V half = draft.shape == Shape::box ? V{s[0] / 2, s[1] / 2, s[2] / 2}
-                                               : V{fitted[0] / 2, 0, fitted[2] / 2};
-            for (int i = 0; i < 8; ++i) {
-                V p{};
-                for (int a = 0; a < 3; ++a)
-                    p[a] = (i & (1 << a)) ? half[a] : -half[a];
-                for (int a = 0; a < 3; ++a)
-                    if (!(i & (1 << a))) {
-                        auto q = p;
-                        q[a] = half[a];
-                        segment(p, q);
-                    }
-            }
+            const V size = draft.shape == Shape::box ? s : V{fitted[0], 0, fitted[2]};
+            drawBox(size, {}, Page::size);
         } else {
             auto circle = [&](int a, int b, float y, float begin, float end) {
                 V prev{};
@@ -374,6 +462,7 @@ void BodyEditor::draw(bitgui::Canvas &c) {
                     }
                 }
         }
+        if (draft.extraBox) drawBox(draft.extraBox->size, draft.extraBox->offset, Page::extraOffset);
         if (draft.push || page == Page::push) {
             auto p = projectMeshPoint({}, clip, view), q = pushTip;
             if (p && q) {
@@ -410,6 +499,17 @@ void BodyEditor::draw(bitgui::Canvas &c) {
         for (size_t i = 0; i < r.size(); ++i) {
             const auto bounds = rowBox(int(i));
             bitgui::HudControl(bounds).choice(c, r[i].label, i == cursor, r[i].label == "Back");
+            if (r[i].label == "Add extra box" || r[i].label == "Extra box")
+                c.tooltip(bounds.x,bounds.y,bounds.width,bounds.height,"One body with a second box in local space");
+            if (editingBox() && r[i].field)
+                c.tooltip(bounds.x,bounds.y,bounds.width,bounds.height,
+                          page == Page::extraSize ? "Full length along the local axis" : "Distance from the node origin along the local axis");
+            if (page == Page::locks && i < 6)
+                c.tooltip(bounds.x,bounds.y,bounds.width,bounds.height,
+                          i < 3 ? "Toggle movement along this world axis" : "Toggle rotation around this world axis");
+            if (page == Page::main && r[i].label.find("Axis locks") == 0)
+                c.tooltip(bounds.x,bounds.y,bounds.width,bounds.height,
+                          supportsLocks ? "Restrict movement and rotation in world space" : "Requires the Bullet3 physics engine");
             if (r[i].sensorToggle)
                 c.tooltip(bounds.x,bounds.y,bounds.width,bounds.height,"Detect overlaps and let bodies pass through");
             if (page == Page::motion && r[i].field)
@@ -453,18 +553,18 @@ BodyEditor::Action BodyEditor::pointer(int x, int y, bool down, bool up) {
         return Action::stay;
     }
     if (!overPanel && down && !pad && page == Page::main && draft.shape != Shape::plane) {
-        for (auto [a, b] : outline) {
+        for (auto [a, b, target] : outline) {
             float vx = b.x - a.x, vy = b.y - a.y, len = vx * vx + vy * vy;
             float t = len ? std::clamp(((x - a.x) * vx + (y - a.y) * vy) / len, 0.f, 1.f) : 0.f;
             if (std::hypot(a.x + t * vx - x, a.y + t * vy - y) < 9) {
-                show(Page::size);
+                show(target);
                 return Action::stay;
             }
         }
     }
     if (dragAxis >= 0) {
         if (!down) {
-            auto f = Field((page == Page::size ? int(Field::sizeX) : int(Field::pushX)) + dragAxis);
+            auto f = handleField(dragAxis);
             float n = dx * dx + dy * dy;
             if (n > 1.e-6f)
                 set(f, startValue + ((x - startX) * dx + (y - startY) * dy) / n);
@@ -476,31 +576,12 @@ BodyEditor::Action BodyEditor::pointer(int x, int y, bool down, bool up) {
     if (!overPanel && down && !pad)
         for (int i = 0; i < 3; ++i)
             if (auto p = handles[i]; p && std::hypot(p->x - x, p->y - y) < 14) {
-                V base{};
-                Matrix m = clip;
-                float factor = 1;
-                if (page == Page::size) {
-                    factor = draft.shape == Shape::box || i == 1 ? .5f : 1.f;
-                    base[i] = draft.size[i] * factor;
-                } else {
-                    base = draft.push.value_or(V{});
-                    base[i] += .3f;
-                    if (!draft.localPush) {
-                        m = identityMatrix;
-                        for (int k = 0; k < 3; ++k)
-                            m[12 + k] = world[12 + k];
-                        m = compose(worldClip, m);
-                    }
-                }
-                base[i] += .01f * factor;
-                if (auto q = projectMeshPoint(base, m, view)) {
-                    dx = (q->x - p->x) * 100;
-                    dy = (q->y - p->y) * 100;
-                    dragAxis = i;
-                    startX = x;
-                    startY = y;
-                    startValue = page == Page::size ? draft.size[i] : draft.push.value_or(V{})[i];
-                }
+                dx = handleSlope[i][0];
+                dy = handleSlope[i][1];
+                dragAxis = i;
+                startX = x;
+                startY = y;
+                startValue = value(handleField(i));
                 return Action::stay;
             }
     constexpr int closeTarget = -2;

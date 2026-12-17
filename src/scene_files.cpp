@@ -196,7 +196,7 @@ public:
 
 void saveSceneBundle(Scene& scene, const fs::path& path,
                      const Scene::AnimationTracks& tracks, bool writeAnimation, bool writeRecording,
-                     const fs::path& copyFrom) {
+                     const fs::path& copyFrom, const AssetCopy& copyShader) {
 #ifdef __ANDROID__
     if (isAndroidDocument(path)) fs::create_directories(path.parent_path());
 #endif
@@ -243,7 +243,7 @@ void saveSceneBundle(Scene& scene, const fs::path& path,
         if (projectExists(original) || (interactive && writeRecording)) {
             bundle.add(destination, temp);
             if (interactive) {
-                writeInteractiveSidecar(original, temp, writeRecording ? &scene.recordSet : nullptr);
+                writeInteractiveSidecar(original, temp, writeRecording ? &scene.recordSet : nullptr, copyShader);
                 const auto result = InteractiveSpec::load(temp);
                 if (writeRecording && result.recordNodes != scene.recordSet)
                     throw std::runtime_error("Cannot serialize the recording set");

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
+#include <limits>
 #include <set>
 #include <stdexcept>
 
@@ -25,7 +26,43 @@ int Scene::clipDuration(const ClipPlacement &p) const {
     return static_cast<int>(std::ceil(std::max(0.0, keys.back().frame - .5) * fps / 1000.0));
 }
 
-void Scene::validateSequence() const {
+decltype(Scene::clips) Scene::setFrameRate(double rate) {
+    // Pose clips have millisecond precision. Above this rate adjacent movie
+    // frames can no longer be represented by distinct clip keys.
+    constexpr double msPerSecond = 1000;
+    if (!std::isfinite(rate) || rate < 1 || rate > msPerSecond)
+        throw std::runtime_error("Enter a frame rate from 1 to 1000 fps");
+    auto adjusted = clips;
+    std::set<std::string> placed;
+    for (const auto& placement : sequence.placements) {
+        if (placement.node.empty() || !placed.insert(placement.clip).second) continue;
+        int previous = -1;
+        for (auto& key : adjusted.at(placement.clip).keys) {
+            // Recover editor-authored frame numbers before converting back to
+            // milliseconds. Preserve subframe timing for imported keys.
+            const double frame = key.frame * fps / msPerSecond;
+            const double nearest = std::round(frame);
+            const bool snapped = std::round(nearest * msPerSecond / fps) == key.frame;
+            const double ms = std::round((snapped ? nearest : frame) * msPerSecond / rate);
+            if (ms <= previous || ms > std::numeric_limits<int>::max())
+                throw std::runtime_error("Cannot preserve key times in " + placement.clip + " at this frame rate");
+            previous = key.frame = static_cast<int>(ms);
+        }
+    }
+    clips.swap(adjusted);
+    const double previousRate = fps;
+    fps = rate;
+    try {
+        validateSequence();
+    } catch (...) {
+        clips.swap(adjusted);
+        fps = previousRate;
+        throw;
+    }
+    return adjusted;
+}
+
+void Scene::validateSequence(const fs::path& source) const {
     for (const auto& [name,clip] : sequence.materialClips) {
         if (clips.count(name) || sequence.takes.count(name) || !materials.count(clip.material))
             throw std::runtime_error("Invalid material clip: " + name);
@@ -59,8 +96,10 @@ void Scene::validateSequence() const {
         }
     };
     for (const auto &p : sequence.placements) {
-        if (p.node.empty() ? !sequence.takes.count(p.clip) && !sequence.materialClips.count(p.clip) : !clips.count(p.clip))
+        if (p.node.empty() ? !sequence.takes.count(p.clip) && !sequence.materialClips.count(p.clip) : !clips.count(p.clip)) {
+            if (!source.empty()) requireCompanion(source, language, "animation", "animation clip '" + p.clip + "'");
             throw std::runtime_error("Unknown sequence clip: " + p.clip);
+        }
         if (!p.node.empty() && sequence.materialClips.count(p.clip))
             throw std::runtime_error("Material clips target their own material");
         const int duration = clipDuration(p);

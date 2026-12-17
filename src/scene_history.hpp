@@ -3,6 +3,10 @@
 #include "scene.hpp"
 
 class SceneHistory {
+    struct Resolution {
+        int width, height;
+        std::vector<Camera> cameras;
+    };
     struct Entry {
         std::vector<Object> objects;
         size_t revision;
@@ -16,7 +20,11 @@ class SceneHistory {
         std::optional<RecordSet> recordSet;
         std::optional<std::map<std::string, AnimationClip>> clips;
         std::optional<ImageCatalog> images;
+        std::optional<Resolution> resolution;
+        std::optional<double> frameRate;
+        std::optional<int> duplicateSource;
     };
+    void (*prepareResolution)(const Scene&, int, int);
     static constexpr size_t limit = 32;
     std::vector<Entry> undoStack, redoStack;
     size_t nextRevision = 0;
@@ -35,6 +43,20 @@ class SceneHistory {
                 if (selection == oldName) selection = newName;
                 if (nav.focus && nav.focus->node == oldName) nav.focus->node = newName;
             }
+            // Only transfer selection between source and copy. A user who
+            // picked something else before undo should keep that selection.
+            if (entry.duplicateSource) {
+                const auto& source = scene.objects.at(*entry.duplicateSource).name;
+                const bool undo = entry.objects.size() < scene.objects.size();
+                const auto& copy = (undo ? scene.objects : entry.objects).back().name;
+                if (selection == (undo ? copy : source)) selection = undo ? source : copy;
+            }
+            if (entry.resolution) {
+                prepareResolution(scene, entry.resolution->width, entry.resolution->height);
+                std::swap(scene.width, entry.resolution->width);
+                std::swap(scene.height, entry.resolution->height);
+                scene.cameras.swap(entry.resolution->cameras);
+            }
             if (entry.materials) scene.materials.swap(*entry.materials);
             if (entry.cuts) scene.cameraCuts.swap(*entry.cuts);
             if (entry.range) std::swap(scene.renderRange, *entry.range);
@@ -42,6 +64,7 @@ class SceneHistory {
             if (entry.images) scene.images.swap(*entry.images);
             if (entry.palette) scene.palette.swap(*entry.palette);
             if (entry.sequence) std::swap(scene.sequence, *entry.sequence);
+            if (entry.frameRate) std::swap(scene.fps, *entry.frameRate);
             if (entry.clips) scene.clips.swap(*entry.clips);
             scene.objects.swap(entry.objects);
             scene.syncSequenceMaterials();
@@ -59,7 +82,7 @@ class SceneHistory {
     }
 
 public:
-    SceneHistory() {
+    explicit SceneHistory(void (*prepare)(const Scene&, int, int)) : prepareResolution(prepare) {
         undoStack.reserve(limit + 1);
         redoStack.reserve(limit + 1);
     }
@@ -70,6 +93,30 @@ public:
                 std::optional<std::map<std::string, AnimationClip>> clips = {}, std::optional<RecordSet> recording = {},
                 std::optional<ImageCatalog> images = {}) {
         push({std::move(before), revision, std::nullopt, renamedNode, std::move(materials), std::move(cuts), range, {}, std::move(sequence), std::move(recording), std::move(clips),std::move(images)});
+        revision = ++nextRevision;
+    }
+
+    void recordDuplicate(const Scene& scene, int source) {
+        Entry entry{{scene.objects.begin(), scene.objects.end()-1}, revision, {}};
+        entry.duplicateSource = source;
+        push(std::move(entry));
+        revision = ++nextRevision;
+    }
+
+    void changeFrameRate(Scene& scene, double rate) {
+        if (scene.fps == rate) return;
+        Entry entry{scene.objects, revision, {}};
+        entry.frameRate = scene.fps;
+        entry.clips = scene.setFrameRate(rate);
+        push(std::move(entry));
+        revision = ++nextRevision;
+    }
+
+    void recordResolution(const Scene& scene, int width, int height) {
+        Entry entry{scene.objects, revision, {}};
+        entry.resolution = Resolution{scene.width, scene.height, scene.cameras};
+        prepareResolution(scene, width, height);
+        push(std::move(entry));
         revision = ++nextRevision;
     }
 

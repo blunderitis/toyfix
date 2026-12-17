@@ -10,6 +10,8 @@ using Targets = std::map<std::string, std::set<std::string>>;
 
 Targets clipTargets(const Scene& scene, const InteractiveSpec& spec) {
     Targets targets=spec.playTargets();
+    for (const auto& node : scene.objects)
+        if (node.tap) targets[node.tap->clip].insert(scene.objects.at(node.tap->target).bindingName());
     for (const auto& [name, clip] : scene.clips)
         if (!clip.owner.empty()) targets[name].insert(clip.owner);
     for (const auto& placement : scene.sequence.placements)

@@ -23,7 +23,14 @@ class StartingMotionTest(unittest.TestCase):
             for source in (ROOT / "examples" / "physics-tutorial").glob("01-lift.*"):
                 shutil.copyfile(source, scene.parent / source.name)
             sidecar = Path(str(scene) + ".inter")
-            sidecar.write_text(sidecar.read_text().replace("  Crate:\n", "  Crate:\n    sensor: true\n    velocity: 3 0 0\n    spin: 0 0 4\n"))
+            sidecar.write_text(sidecar.read_text().replace("  Crate:\n", """  Crate:
+    sensor: true
+    velocity: 3 0 0
+    spin: 0 0 4
+    linear_factor: 1 0 0.4
+    angular_factor: 0 1 1
+    extra_box: 0.3 0.4 0.5 0 -0.5 0
+"""))
             original = sidecar.read_bytes()
             ident = uuid.uuid4().hex
             process = subprocess.Popen([app.executable, scene, "--disable-save-warning", "--live-id", ident])
@@ -45,6 +52,14 @@ class StartingMotionTest(unittest.TestCase):
                 self.assertTrue(body()["sensor"])
                 edit(angular_velocity=[0, 0, -2])
                 self.assertTrue(body()["sensor"])
+                self.assertEqual(body()["linear_factor"], [1, 0, .4])
+                edit(linear_factor=[1, 1, .4], angular_factor=[1, 1, 1])
+                with self.assertRaises(RuntimeError):
+                    edit(linear_factor=[1, -1, 0])
+                self.assertEqual(body()["extra_box"], [.3, .4, .5, 0, -.5, 0])
+                with self.assertRaises(RuntimeError):
+                    edit(extra_box=[0, .4, .5, 0, -.5, 0])
+                edit(extra_box=[])
                 edit(sensor=False)
                 edit(velocity=[0, 0, 0])
                 with self.assertRaises(RuntimeError):
@@ -53,6 +68,14 @@ class StartingMotionTest(unittest.TestCase):
                 app.call("open_scene", {"path": str(scene)})
                 self.assertEqual(body()["velocity"], [0, 0, 0])
                 self.assertFalse(body()["sensor"])
+                self.assertEqual(body()["extra_box"], [])
+                box = [.4, .6, .8, -.2, 0, .1]
+                edit(extra_box=box)
+                app.call("save_scene", {})
+                app.call("open_scene", {"path": str(scene)})
+                self.assertEqual(body()["extra_box"], box)
+                self.assertEqual(body()["linear_factor"], [1, 1, .4])
+                self.assertEqual(body()["angular_factor"], [1, 1, 1])
                 self.assertEqual(body()["angular_velocity"], [0, 0, -2])
                 self.assertEqual(sidecar.read_bytes(), original)
             finally:

@@ -264,7 +264,7 @@ const PhysicsCollider *InteractiveSpec::colliderFor(const Object &node) const {
 
 std::set<size_t> InteractiveSpec::addBodies(InteractivePhysics &simulation, const Scene &scene,
                                             int frame) const {
-    if (physics.size() > 128)
+    if (physics.size() > maxColliders)
         throw std::runtime_error("At most 128 interactive colliders are supported");
     std::map<size_t, const PhysicsCollider *> bodies;
     std::vector<std::pair<size_t, const PhysicsCollider *>> ordered;
@@ -310,11 +310,22 @@ std::vector<std::pair<size_t,size_t>> InteractiveSpec::orderedLookAt(const Scene
         if (scene.objects[node].tracking.lookAt < 0 && !legacy.emplace(node, find(target)).second)
             throw std::runtime_error("Duplicate look_at on " + owner);
     }
+    // Check both edit orders: a later body assignment can invalidate a tap clip too.
+    std::set<int> tapTargets;
+    for (const auto& source : scene.objects) {
+        if (!source.tap) continue;
+        const int target = source.tap->target;
+        if (legacy.count(target)) throw std::runtime_error("A clip and look_at cannot drive the same node");
+        tapTargets.insert(target);
+    }
     for (size_t i = 0; i < scene.objects.size(); ++i) {
         if (!colliderFor(scene.objects[i])) continue;
-        for (int p = int(i); p >= 0; p = scene.objects[p].parent)
+        for (int p = int(i); p >= 0; p = scene.objects[p].parent) {
             if (scene.objects[p].tracking.active() || legacy.count(p))
                 throw std::runtime_error("Tracking would move the collider " + scene.objects[i].name);
+            if (tapTargets.count(p))
+                throw std::runtime_error("A tap clip cannot move a collider or its parent");
+        }
     }
     std::vector<std::pair<size_t,size_t>> ordered;
     for (int node : scene.poseOrder(legacy))
@@ -326,6 +337,14 @@ void InteractiveSpec::applySceneEdits(const Scene &scene) {
     if (scene.settings.physicsSpeed) physicsSpeed = *scene.settings.physicsSpeed;
     bool firstBodies = physics.empty();
     for (const auto &node : scene.objects) {
+        // Merge only into the live copy. A hand-written look cycle can share the press.
+        if (node.tap) {
+            auto& click = clicks[clicks.count(node.name) ? node.name : node.bindingName()];
+            if (!click.play.empty())
+                throw std::runtime_error("The interaction file already plays a clip on " + node.name);
+            click.play = node.tap->clip;
+            click.target = scene.objects.at(node.tap->target).bindingName();
+        }
         if (!node.physics)
             continue;
         auto at = physics.find(node.bindingName());
@@ -340,10 +359,8 @@ void InteractiveSpec::applySceneEdits(const Scene &scene) {
             // A body saved before starting motion was editable inherits the project declaration.
             auto settings = *node.physics;
             if (!settings.sensorOverride) settings.sensorOverride = at->second.sensorOverride;
-            if (settings.body == "dynamic") {
-                if (!settings.velocity) settings.velocity = at->second.velocity;
-                if (!settings.angularVelocity) settings.angularVelocity = at->second.angularVelocity;
-            }
+            settings.inheritExtraBox(at->second);
+            settings.inheritDynamicMotion(at->second);
             static_cast<BodySettings &>(at->second) = std::move(settings);
         }
     }

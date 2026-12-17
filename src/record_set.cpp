@@ -53,7 +53,8 @@ RecordCandidates recordCandidates(const Scene& scene, const fs::path& path, cons
     return result;
 }
 
-void writeInteractiveSidecar(const fs::path& original, const fs::path& staged, const RecordSet* changedSet) {
+void writeInteractiveSidecar(const fs::path& original, const fs::path& staged, const RecordSet* changedSet,
+                             const AssetCopy& copyShader) {
     std::map<size_t, fs::path> looks;
     if (original.parent_path() != staged.parent_path()) InteractiveSpec::load(original, &looks);
     size_t lineNumber = 0;
@@ -65,7 +66,9 @@ void writeInteractiveSidecar(const fs::path& original, const fs::path& staged, c
     while (std::getline(in,line)) {
         const auto look = looks.find(++lineNumber);
         if (look != looks.end()) {
-            const auto relative = (original.parent_path() / look->second).lexically_normal().lexically_relative(staged.parent_path());
+            auto shader = (original.parent_path() / look->second).lexically_normal();
+            if (copyShader) shader = copyShader(shader);
+            const auto relative = shader.lexically_relative(staged.parent_path());
             if (relative.empty()) throw std::runtime_error("Cannot make Interactive shader path relative");
             const bool cr = !line.empty() && line.back() == '\r';
             line.resize(line.find(':') + 1);

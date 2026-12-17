@@ -21,3 +21,4 @@ struct ShaderPass {
 
 using ShaderPasses = std::array<std::optional<ShaderPass>, 5>;
 ShaderPasses loadShader(const fs::path& path);
+void copyShaderSource(const fs::path& path, const fs::path& target, const AssetCopy& copyImage);

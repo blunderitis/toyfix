@@ -31,6 +31,21 @@ and give each common task one clear workflow. Keyboard controls and MCP tools
 can expose the same operation. Extend existing workflows when a proposed feature
 overlaps one.
 
+## Animation terminology
+
+Use these terms consistently in the UI, tooltips, MCP descriptions and docs.
+
+- **Clip** means keyframed animation of a node transform or material properties.
+  Camera movement uses a transform clip because a camera is a scene node.
+  Use **skeletal clip** for imported character animation.
+- **Take** means a recorded physics simulation. It stores per-frame samples
+  of the resulting transforms and any recorded material properties. A take
+  has no editable keyframes, even when a clip contributed to the motion.
+- **Movie** means the arrangement of clips, takes and camera cuts on the main
+  timeline. A strip places a library item at a movie frame. Keeping a take
+  adds it to the library. Placing it adds it to the movie.
+- **Video** means the MP4 file exported by rendering the movie's chosen range.
+
 ## Development logic
 
 Try a proposed workflow in a small, runnable scene. Play through the whole
@@ -129,7 +144,8 @@ shared UI behavior in the BitGUI gallery before integrating it into ToyFix.
 - Preserve familiar OS and application shortcuts such as **Alt+F4**,
   **Ctrl+O**, **Ctrl+S**, **Ctrl+F**, and the undo and redo chords.
 - Use unmodified letters for frequent actions on the current selection or in
-  the active mode. **M/R/S** transform, **F** frames, and **K** keys a pose only inside an editable pose clip.
+  the active mode. **M/R/S** transform, **F** frames, and **K** sets a pose key in a transform clip
+  or a key for the selected property in a material clip.
   Use a short mnemonic prefix for related commands. **O** starts object
   properties and **V** starts viewport commands.
 - Use **Ctrl** for document and app-wide commands. Use **Shift** to extend or

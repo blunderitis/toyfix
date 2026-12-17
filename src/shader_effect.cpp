@@ -36,6 +36,8 @@ struct ShaderEffect::State {
         GLint sampler = -1;
         GLint resolution = -1;
         ShaderChannel channel;
+        bool declared = false;
+        bool previousFrame = false;
         Texture image;
         std::string slot;
         std::map<fs::path,Texture> overrides;
@@ -53,13 +55,28 @@ struct ShaderEffect::State {
         bool mipmaps = false;
     };
 
+    struct BufferSet {
+        std::array<Buffer, 4> passes{};
+        BufferSet() = default;
+        BufferSet(const BufferSet&) = delete;
+        BufferSet& operator=(const BufferSet&) = delete;
+        ~BufferSet() {
+            for (const auto& buffer : passes) {
+                if (!buffer.targets[0]) continue;
+                glDeleteFramebuffers(2, buffer.targets.data());
+                for (const auto& texture : buffer.textures) glDeleteTextures(1, &texture.id);
+            }
+        }
+    };
+
     const Shaders& gl;
     const ImageCatalog& catalog;
     GlBuffer fullscreen{gl};
     int width, height;
-    double fps;
+    const double& fps;
+    double preparedFps = 0;
     std::array<Pass, 5> passes{};
-    std::array<Buffer, 4> buffers;
+    BufferSet buffers;
     GLuint black = 0;
     Texture sceneFrame;
     bool hasBuffers = false;
@@ -136,12 +153,6 @@ struct ShaderEffect::State {
                 for (const auto& entry : input.overrides) glDeleteTextures(1,&entry.second.id);
             }
         }
-        if (hasBuffers) {
-            for (const auto& buffer : buffers) {
-                glDeleteFramebuffers(2, buffer.targets.data());
-                for (const auto& texture : buffer.textures) glDeleteTextures(1, &texture.id);
-            }
-        }
         glDeleteTextures(1, &sceneFrame.id);
         glDeleteTextures(1, &black);
     }
@@ -196,7 +207,8 @@ struct ShaderEffect::State {
                     defaults[input.slot]={1,{0},true};
                 }
                 if (!source) { input.channel.filter=ShaderChannel::Filter::linear; continue; }
-                input.channel = *sources[i]->channels[j];
+                input.declared = true;
+                input.channel = *source;
                 const auto& channel = input.channel;
                 const bool wantsMipmaps = channel.filter == ShaderChannel::Filter::mipmap;
                 if (!channel.image.empty()) {
@@ -209,8 +221,9 @@ struct ShaderEffect::State {
                     if (input.sampler >= 0 && channel.filter != ShaderChannel::Filter::nearest &&
                         !SDL_GL_ExtensionSupported("GL_OES_texture_float_linear"))
                         throw std::runtime_error("Linear filtering of floating-point ToyFX buffers is unavailable");
-                    feedback |= channel.buffer >= i;
-                    buffers[channel.buffer].mipmaps |= wantsMipmaps;
+                    input.previousFrame = channel.buffer >= i;
+                    feedback |= input.previousFrame;
+                    buffers.passes[channel.buffer].mipmaps |= wantsMipmaps;
                     for (int prior = 0; prior < j; ++prior) {
                         const auto& other = pass.inputs[prior].channel;
                         if (other.buffer == channel.buffer &&
@@ -222,20 +235,26 @@ struct ShaderEffect::State {
         }
         if (std::any_of(passes.begin(), passes.begin() + 4, [](const Pass& pass) { return pass.program != 0; })) {
             hasBuffers = true;
-            try {
-                for (int i = 0; i < 4; ++i) {
-                    if (passes[i].program) allocate(buffers[i]);
-                }
-            } catch (...) {
-                glBindFramebuffer(GL_FRAMEBUFFER, 0);
-                throw;
-            }
+            allocatePasses(buffers.passes, width, height);
             clearBuffers();
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
         }
     }
 
-    void allocate(Buffer& buffer) {
+    void allocatePasses(std::array<Buffer, 4>& targets, int w, int h) const {
+        try {
+            for (size_t i = 0; i < targets.size(); ++i) {
+                if (!passes[i].program) continue;
+                targets[i].mipmaps = buffers.passes[i].mipmaps;
+                allocate(targets[i], w, h);
+            }
+        } catch (...) {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            throw;
+        }
+    }
+
+    static void allocate(Buffer& buffer, int width, int height) {
         glGenFramebuffers(2, buffer.targets.data());
         for (int side = 0; side < 2; ++side) {
             auto& texture = buffer.textures[side];
@@ -255,7 +274,7 @@ struct ShaderEffect::State {
 
     void clearBuffers() {
         glClearColor(0, 0, 0, 0);
-        for (auto& buffer : buffers) {
+        for (auto& buffer : buffers.passes) {
             for (int side = 0; side < 2 && buffer.targets[side]; ++side) {
                 glBindFramebuffer(GL_FRAMEBUFFER, buffer.targets[side]);
                 glClear(GL_COLOR_BUFFER_BIT);
@@ -266,6 +285,7 @@ struct ShaderEffect::State {
             }
             buffer.front = 0;
         }
+        preparedFps = fps;
         prepared = -1;
     }
 
@@ -294,7 +314,7 @@ struct ShaderEffect::State {
             const auto& channel = input.channel;
             const Texture* texture = &input.image;
             if (channel.buffer >= 0) {
-                const auto& buffer = buffers[channel.buffer];
+                const auto& buffer = buffers.passes[channel.buffer];
                 texture = &buffer.textures[buffer.front];
             } else if (channel.sceneFrame && captured) texture = captured;
             static const Texture empty;
@@ -329,7 +349,7 @@ struct ShaderEffect::State {
         for (int i = 0; i < 4; ++i) {
             auto& pass = passes[i];
             if (!pass.program) continue;
-            auto& buffer = buffers[i];
+            auto& buffer = buffers.passes[i];
             const int back = 1 - buffer.front;
             glBindFramebuffer(GL_FRAMEBUFFER, buffer.targets[back]);
             glClearColor(0, 0, 0, 0);
@@ -348,6 +368,8 @@ struct ShaderEffect::State {
 
     void prepare(int frame, const Material* material) {
         if (!hasBuffers) return;
+        // A rate change alters shader time even when the playhead stays put.
+        if (preparedFps != fps) clearBuffers();
         if (material && (material->properties != preparedProperties || material->keys != preparedKeys ||
                          material->placedValues != preparedValues || material->placedDrivers != preparedPlacements || !(material->recordedDriver == preparedDriver))) {
             clearBuffers();
@@ -384,6 +406,47 @@ ShaderEffect::ShaderEffect(const Shaders& gl, const Scene& scene, const fs::path
 }
 
 ShaderEffect::~ShaderEffect() = default;
+
+void ShaderEffect::resizeMovieBuffers(const Scene& scene, int width, int height) {
+    // Undo entries share shader programs. Stage only new render targets, so
+    // history never pins a separate set of full-size GPU buffers per edit.
+    std::map<State*, State::BufferSet> next;
+    auto stage = [&](const std::shared_ptr<ShaderEffect>& effect) {
+        if (!effect) return;
+        auto& state = *effect->state;
+        auto [it, added] = next.try_emplace(&state);
+        if (added && state.hasBuffers) state.allocatePasses(it->second.passes, width, height);
+    };
+    for (const auto& object : scene.objects) stage(object.shader);
+    for (const auto& entry : scene.materials) stage(entry.second.shader);
+    for (auto& [state, replacement] : next) {
+        state->width = width;
+        state->height = height;
+        if (!state->hasBuffers) continue;
+        state->buffers.passes.swap(replacement.passes);
+        state->clearBuffers();
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+// Inspect the linked program, including implicit image slots. The shader
+// file on disk may have changed since the successful assignment.
+std::vector<ShaderEffect::PassInfo> ShaderEffect::passInfo() const {
+    std::vector<PassInfo> result;
+    for (size_t i = 0; i < state->passes.size(); ++i) {
+        const auto& pass = state->passes[i];
+        if (!pass.program) continue;
+        PassInfo info{i == 4 ? "Image" : std::string("Buffer ") + char('A' + i), {}};
+        for (size_t j = 0; j < pass.inputs.size(); ++j) {
+            const auto& input = pass.inputs[j];
+            if (input.declared || !input.slot.empty())
+                info.channels.push_back({int(j), input.channel, input.slot, input.previousFrame});
+        }
+        result.push_back(std::move(info));
+    }
+    return result;
+}
+
 bool ShaderEffect::usesFeedback() const { return state->feedback; }
 bool ShaderEffect::hasBufferPasses() const {
     return std::any_of(state->passes.begin(), state->passes.begin() + 4,

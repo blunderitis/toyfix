@@ -1,9 +1,12 @@
 #include "viewport_edit.hpp"
+#include "node_names.hpp"
+#include "spline.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 
@@ -300,4 +303,60 @@ void transformNode(Scene& scene, const std::string& name, char mode, char axis, 
         }
     }
     node->poses.swap(poses);
+}
+
+void clearParentAtFrame(Scene& scene, int node, int frame) {
+    auto& child = scene.objects.at(node);
+    if (child.parent < 0) throw std::runtime_error("This object is already at the root");
+    if (isSplinePoint(scene,node)) throw std::runtime_error("A point belongs to its spline");
+    // Freeze the parent's contribution at the playhead. Keep the child's own
+    // animation, samples and tracking live instead of baking a new track.
+    const auto world = scene.worldPoses(frame);
+    const auto& parent = world.at(child.parent);
+    auto poses = child.poses;
+    if (poses.empty()) poses.push_back(identityMatrix);
+    for (auto& pose : poses) pose = compose(parent,pose);
+    const auto previous = std::exchange(child.parent,-1);
+    poses.swap(child.poses);
+    try {
+        const auto after = scene.worldPoses(frame).at(node);
+        constexpr float relativePoseTolerance = 1e-4f;
+        for (size_t i = 0; i < after.size(); ++i)
+            if (!std::isfinite(after[i]) ||
+                std::abs(after[i]-world[node][i]) > relativePoseTolerance * std::max(1.f,std::abs(world[node][i])))
+                throw std::runtime_error("A timeline override prevents keeping this pose. Clear the parent outside the take.");
+    } catch (...) {
+        child.parent = previous;
+        poses.swap(child.poses);
+        throw;
+    }
+}
+
+Object duplicateMesh(const Scene& scene, int node, int frame, const BodySettings* body) {
+    const auto& source = scene.objects.at(node);
+    if (source.batches.empty()) throw std::runtime_error("Select a mesh to duplicate");
+    if (scene.objects.size() >= 0xffffff) throw std::runtime_error("Scene node limit reached");
+    Object copy;
+    auto stem = importedNodeName(source.name);
+    const auto suffix = stem.find_last_not_of("0123456789");
+    if (suffix != std::string::npos && suffix > 0 && stem[suffix]=='_' && suffix+1 < stem.size())
+        stem.resize(suffix);
+    for (int n=2; ; ++n) {
+        copy.name = stem + "_" + std::to_string(n);
+        if (std::none_of(scene.objects.begin(),scene.objects.end(),
+            [&](const Object& o){ return o.matchesSidecarName(copy.name); })) break;
+    }
+    // Copy the visible pose, not the source's named animation and event bindings.
+    const auto world = scene.worldPoses(frame);
+    copy.parent = source.parent;
+    copy.poses = {copy.parent < 0 ? world[node] : compose(inverseAffine(world[copy.parent]),world[node])};
+    copy.batches = source.batches;
+    copy.smoothShading = source.smoothShading;
+    copy.skin = source.skin;
+    copy.skinPlacement = source.skinPlacement;
+    copy.material = source.material;
+    copy.shaderPath = source.shaderPath;
+    copy.shader = source.shader;
+    if (body) copy.physics = *body;
+    return copy;
 }

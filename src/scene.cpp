@@ -123,7 +123,8 @@ Scene Scene::load(const fs::path& path) {
         }
     }
     const auto count = static_cast<long long>(scene.end) - scene.start + 1;
-    if (scene.width <= 0 || scene.height <= 0 || scene.width > 16384 || scene.height > 16384 ||
+    if (scene.width <= 0 || scene.height <= 0 ||
+        scene.width > Scene::maxMovieDimension || scene.height > Scene::maxMovieDimension ||
         !std::isfinite(scene.fps) || scene.fps <= 0 || count < 1 || count > 1000000 ||
         objectCount < 0 || objectCount > 0xffffff)
         throw std::runtime_error("Invalid scene dimensions, timeline or object count");
@@ -380,6 +381,24 @@ Scene Scene::load(const fs::path& path) {
         }
         hasTrailer = bool(in >> magic);
     }
+    if (hasTrailer && magic == "TAP_CLIPS") {
+        size_t count;
+        read(in, count);
+        if (version < 4 || count > scene.objects.size()) throw std::runtime_error("Invalid tap clip count");
+        for (size_t n = 0; n < count; ++n) {
+            size_t source;
+            TapClip tap;
+            read(in, source);
+            read(in, tap.target);
+            read(in, std::quoted(tap.clip));
+            auto& node = scene.objects.at(source);
+            if (node.tap || node.batches.empty() || tap.clip.empty() || tap.target < 0 ||
+                size_t(tap.target) >= scene.objects.size())
+                throw std::runtime_error("Invalid tap clip binding");
+            node.tap = std::move(tap);
+        }
+        hasTrailer = bool(in >> magic);
+    }
     if (hasTrailer && magic == "TRACKING") {
         size_t count;
         read(in, count);
@@ -429,11 +448,13 @@ Scene Scene::load(const fs::path& path) {
     for (auto& entry : scene.materials)
         for (auto& [property,value] : entry.second.properties) {
             value.image=entry.second.imageSlot(property);
+            if (value.image && value.values[0] > 0 && scene.images.empty())
+                requireCompanion(path, scene.language, "images", "image references in material '" + entry.first + "'");
             if (value.image) validateImageId(scene.images,value.values[0]);
         }
     loadAnimation(scene, path);
     for (const auto& node : scene.objects) collectImages(scene.images,node);
-    scene.validateSequence();
+    scene.validateSequence(path);
     scene.syncSequenceMaterials();
     auto& focus = scene.editor.navigation.focus;
     if (editorVersion == 1 && focus && !focus->node.empty()) {
@@ -590,6 +611,13 @@ void Scene::save(const fs::path& path) const {
         for (size_t i = 0; i < objects.size(); ++i)
             if (auto &cue = objects[i].release)
                 out << i << ' ' << cue->frame << ' ' << std::quoted(cue->contact) << '\n';
+    }
+    const auto taps = std::count_if(objects.begin(), objects.end(), [](const Object& o) { return bool(o.tap); });
+    if (taps) {
+        out << "TAP_CLIPS " << taps << '\n';
+        for (size_t i = 0; i < objects.size(); ++i)
+            if (const auto& tap = objects[i].tap)
+                out << i << ' ' << tap->target << ' ' << std::quoted(tap->clip) << '\n';
     }
     const auto tracked = std::count_if(objects.begin(), objects.end(), [](const Object& o) { return o.tracking.active(); });
     if (tracked) {

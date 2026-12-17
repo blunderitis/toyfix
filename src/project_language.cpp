@@ -23,6 +23,14 @@ fs::path projectFile(fs::path scene, const std::string &kind, ProjectLanguage la
     return scene;
 }
 
+void requireCompanion(const fs::path& scene, ProjectLanguage language,
+                      const std::string& kind, const std::string& purpose) {
+    const auto file = projectFile(scene, kind, language);
+    if (!projectExists(file))
+        throw std::runtime_error("Missing " + file.filename().u8string() + " for " + purpose +
+            ".\nRestore it beside " + scene.filename().u8string() + " or open the complete project folder.");
+}
+
 std::string readTextFile(const fs::path &path) {
     ProjectInput in(path, std::ios::binary);
     if (!in)

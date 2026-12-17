@@ -2,6 +2,7 @@
 #include "linux_scene_picker.hpp"
 #include <algorithm>
 #include <bitgui/text_edit.hpp>
+#include <bitgui/hud_control.hpp>
 #include <bitgui/tree_navigator.hpp>
 #include <fstream>
 #include <memory>
@@ -80,7 +81,9 @@ void LinuxScenePicker::list(fs::path directory, bool volumes) {
             next.insert(next.end(), group->begin(), group->end());
         }
         folder = directory;
-        if (!suggested.empty())
+        if (collecting())
+            next.insert(next.begin(), {"Collect in a new subfolder here", folder, Action::save});
+        else if (!suggested.empty())
             next.insert(next.begin(), {std::string(suggested.extension()==".mp4" ? "Export " : "Save ") + suggested.string() + " here", folder / suggested, Action::save});
     }
     rows = std::move(next);
@@ -96,33 +99,46 @@ bool LinuxScenePicker::accepts(const fs::path &path) const {
 }
 
 void LinuxScenePicker::draw(bitgui::Canvas &canvas, int w, int h) {
-    auto prompt = editing ? "Path: " + text.substr(0, caret) + "|" + text.substr(caret) : message;
-    tree.draw(
-        canvas, w, h, model(), [](int) { return false; }, {.2f, .8f, .9f}, prompt,
-        editing && !suggested.empty() ? "Enter confirm   Esc cancel path" : editing ? "Enter open   Esc cancel path"
-                : "Enter or double-click open   Ctrl+L enter path   Esc cancel",
-        "Empty", false, bitgui::TreeAnchor::top);
+    if (editing) {
+        const auto action = suggested.empty() ? "Open" : suggested.extension()==".mp4" ? "Export" : "Save";
+        pathPad.draw(canvas,w,h,collecting() ? "Destination folder" : "File or folder",text,caret,action);
+        return;
+    }
+    const int bottom = tree.draw(canvas, w, h, model(), [](int) { return false; }, {.2f, .8f, .9f}, message,
+              "Enter or double-click open   Ctrl+L enter path   Esc cancel",
+              "Empty", false, bitgui::TreeAnchor::top, "Enter a file or folder path (Ctrl+L)");
+    constexpr int cancelWidth = 120, cancelHeight = 32;
+    cancelRow = {(w-cancelWidth)/2,std::max(0,bottom-cancelHeight),cancelWidth,cancelHeight};
+    bitgui::HudControl(cancelRow).button(canvas,"Cancel");
 }
 
 std::optional<fs::path> LinuxScenePicker::input(const SDL_Event &e) {
     const auto space=bitgui::DisplaySpace::fromWindow(window);
     auto edit = [&] {
-        editing = SDL_StartTextInput(window);
+        SDL_StartTextInput(window);
+        editing = true;
+        pathPad = {};
         text.clear();
         caret = 0;
     };
+    auto stopEditing = [&] {
+        editing = false;
+        SDL_StopTextInput(window);
+    };
     bool activate = false;
-    if (e.type == SDL_EVENT_MOUSE_WHEEL)
+    if (!editing && e.type == SDL_EVENT_MOUSE_WHEEL)
         tree.move(e.wheel.y > 0 ? -1 : 1);
     if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
         const int x=space.inputX(e.button.x), y=space.inputY(e.button.y);
-        if (tree.overPrompt(x, y)) {
-            if (!editing)
-                edit();
-        } else if (tree.pick(x, y)) {
-            editing = false;
-            SDL_StopTextInput(window);
-            activate = rows.at(tree.current()).action == Action::save || e.button.clicks >= 2;
+        if (editing) {
+            const auto action = pathPad.press(x,y,text,caret);
+            if (action == bitgui::TextPad::Action::cancel) stopEditing();
+            activate = action == bitgui::TextPad::Action::accept;
+        } else if (cancelRow.contains(x,y)) return fs::path{};
+        else if (tree.overPrompt(x,y)) edit();
+        else if (tree.pick(x,y)) {
+            const auto action = rows.at(tree.current()).action;
+            activate = action == Action::save || action == Action::path || e.button.clicks >= 2;
         }
     }
     if (editing && e.type == SDL_EVENT_TEXT_INPUT) {
@@ -134,8 +150,7 @@ std::optional<fs::path> LinuxScenePicker::input(const SDL_Event &e) {
         if (key == SDLK_ESCAPE) {
             if (!editing)
                 return fs::path{};
-            editing = false;
-            SDL_StopTextInput(window);
+            stopEditing();
         } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER)
             activate = !e.key.repeat;
         else if ((e.key.mod & SDL_KMOD_CTRL) && key == SDLK_L)
@@ -168,6 +183,7 @@ std::optional<fs::path> LinuxScenePicker::input(const SDL_Event &e) {
         }
         bool volumes = !editing && row.action == Action::volumes;
         auto path = editing ? folder / fs::u8path(text) : row.path;
+        if (collecting() && !editing && row.action == Action::save) return folder;
         if (volumes || fs::is_directory(path))
             list(path, volumes);
         else if (!suggested.empty()) {
@@ -190,8 +206,7 @@ std::optional<fs::path> LinuxScenePicker::input(const SDL_Event &e) {
     } catch (const std::exception &ex) {
         message = ex.what();
     }
-    editing = false;
-    SDL_StopTextInput(window);
+    if (editing) stopEditing();
     return std::nullopt;
 }
 

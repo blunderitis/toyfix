@@ -274,6 +274,13 @@ struct InteractivePhysics::Backend::BulletWorld final : Backend {
     struct ResetRegion { size_t node; btTransform spawn; btVector3 extent; };
     std::vector<ResetRegion> resetRegions;
     using Pair = std::pair<size_t, size_t>;
+    // Bullet applies factors to impulses, but direct velocity setters bypass them.
+    // Fractional factors in existing projects only attenuate forces.
+    static btVector3 unlocked(Vector velocity, const btVector3& factor) {
+        for (int i = 0; i < 3; ++i)
+            if (factor[i] == 0) velocity[i] = 0;
+        return vector(velocity);
+    }
     static btVector3 vector(const Vector& v) { return {v[0], v[1], v[2]}; }
 
     btDefaultCollisionConfiguration configuration;
@@ -359,8 +366,8 @@ struct InteractivePhysics::Backend::BulletWorld final : Backend {
         world.addRigidBody(actor.body.get(), layers, layers);
         if (spec.linearFactor) actor.body->setLinearFactor(vector(*spec.linearFactor));
         if (spec.angularFactor) actor.body->setAngularFactor(vector(*spec.angularFactor));
-        if (spec.angularVelocity) actor.body->setAngularVelocity(vector(*spec.angularVelocity));
-        if (spec.velocity) actor.body->setLinearVelocity(vector(*spec.velocity));
+        if (spec.angularVelocity) actor.body->setAngularVelocity(unlocked(*spec.angularVelocity, actor.body->getAngularFactor()));
+        if (spec.velocity) actor.body->setLinearVelocity(unlocked(*spec.velocity, actor.body->getLinearFactor()));
         if (spec.resetBounds)
             resetRegions.push_back({node, actor.body->getWorldTransform(), vector(*spec.resetBounds)});
         if (spec.ccdRadius) {
@@ -407,7 +414,7 @@ struct InteractivePhysics::Backend::BulletWorld final : Backend {
         if (!body || body->isStaticOrKinematicObject()) return;
         body->activate();
         body->applyCentralImpulse(vector(velocity) / body->getInvMass());
-        body->setAngularVelocity(body->getAngularVelocity() + vector(spin));
+        body->setAngularVelocity(body->getAngularVelocity() + unlocked(spin, body->getAngularFactor()));
     }
 
     bool awake() const override {

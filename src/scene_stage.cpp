@@ -127,6 +127,8 @@ void Scene::loadStage(std::istream& in, const fs::path& path) {
             throw std::runtime_error("Duplicate stage node");
         if (kind == 'm') {
             read(in, std::quoted(object.material));
+            if (!materials.count(object.material))
+                requireCompanion(path, language, "mat", "material '" + object.material + "'");
             if (object.batches.empty() || !materials.count(object.material))
                 throw std::runtime_error("Invalid material assignment");
         } else if ((kind == 'c' || kind == 'p') && object.batches.empty()) {

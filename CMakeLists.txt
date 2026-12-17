@@ -57,10 +57,12 @@ target_sources(toyfix PRIVATE
     src/sequence.cpp
     src/scene.cpp
     src/node_tracking.cpp
+    src/project_collection.cpp
     src/scene_files.cpp
     src/scene_stage.cpp
     src/shader_source.cpp
     src/skin.cpp
+    src/shader_inspector.cpp
     src/shader_effect.cpp
     src/timeline.cpp
     src/viewport_camera.cpp)
@@ -72,7 +74,7 @@ target_include_directories(toyfix PRIVATE "${BULLET_PHYSICS_SOURCE_DIR}/src")
 target_link_libraries(toyfix PRIVATE bitgui::bitgui SDL3::SDL3 OpenGLES::GLES3 qu3e ReactPhysics3D::reactphysics3d
     BulletDynamics BulletCollision LinearMath)
 add_subdirectory("../plague-scheme" plague-scheme EXCLUDE_FROM_ALL)
-target_sources(toyfix PRIVATE src/scheme_session.c src/project_language.cpp src/project_script.cpp)
+target_sources(toyfix PRIVATE src/scheme_session.c src/project_language.cpp src/project_script.cpp src/behavior.cpp)
 target_link_libraries(toyfix PRIVATE plague_scheme_embed)
 target_compile_definitions(toyfix PRIVATE TOYFIX_WITH_SCHEME)
 
@@ -93,10 +95,6 @@ configure_file(examples/textures/peeling-paint.ppm textures/peeling-paint.ppm CO
 configure_file(examples/textures/zombie-diffuse.ppm textures/zombie-diffuse.ppm COPYONLY)
 file(GENERATE OUTPUT "$<TARGET_FILE_DIR:toyfix>/render_video.py"
     INPUT "${CMAKE_CURRENT_SOURCE_DIR}/render_video.py")
-foreach(guide IN ITEMS index.html physics-and-rendering.html)
-    file(GENERATE OUTPUT "$<TARGET_FILE_DIR:toyfix>/docs/${guide}"
-        INPUT "${CMAKE_CURRENT_SOURCE_DIR}/docs/${guide}")
-endforeach()
 file(GLOB TOYFIX_BDF_FONTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/fonts/*.bdf")
 foreach(font IN LISTS TOYFIX_BDF_FONTS)
     get_filename_component(font_name "${font}" NAME)

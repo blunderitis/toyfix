@@ -28,7 +28,7 @@ final class ProjectDocuments {
     private final SharedPreferences locations;
     // Matches AndroidPicker in project_input.hpp.
     private static final int SCENE = 0, SCENE_OR_FBX = 1, PROJECT_FOLDER = 2, SAVE_PROJECT = 3, SHADER = 4,
-                             IMAGE = 5, FBX = 6, EXPORT_VIDEO = 7, POSTPROCESS = 8;
+                             IMAGE = 5, FBX = 6, EXPORT_VIDEO = 7, POSTPROCESS = 8, NOTES = 9, COLLECT = 10;
     private int selection;
     private String suggested;
     private static final class Access {
@@ -46,19 +46,6 @@ final class ProjectDocuments {
         root = new File(a.getCacheDir(), "project-documents");
         locations = a.getSharedPreferences("project-locations", Activity.MODE_PRIVATE);
     }
-    void showHelp() {
-        activity.runOnUiThread(() -> {
-            android.webkit.WebView guide = new android.webkit.WebView(activity);
-            guide.getSettings().setAllowFileAccess(false); // Packaged android_asset URLs remain accessible.
-            guide.setWebViewClient(new android.webkit.WebViewClient());
-            guide.loadUrl("file:///android_asset/toyfix/docs/index.html");
-            AlertDialog dialog = new AlertDialog.Builder(activity)
-                .setTitle("ToyFix help").setView(guide).setPositiveButton("Close", null).create();
-            dialog.setOnDismissListener(ignored -> guide.destroy());
-            dialog.show();
-        });
-    }
-
     String rootPath() { return root.getAbsolutePath(); }
 
     void pick(final int mode, final String suggestion) {
@@ -66,7 +53,7 @@ final class ProjectDocuments {
             public void run() {
                 selection = mode;
                 suggested = suggestion;
-                final int request = mode == EXPORT_VIDEO ? VIDEO : mode == SAVE_PROJECT ? SAVE : mode == PROJECT_FOLDER ? FOLDER : OPEN;
+                final int request = mode == EXPORT_VIDEO ? VIDEO : mode == SAVE_PROJECT ? SAVE : (mode == PROJECT_FOLDER || mode == COLLECT) ? FOLDER : OPEN;
                 Intent i = new Intent(request == VIDEO ? Intent.ACTION_CREATE_DOCUMENT : request == OPEN ? Intent.ACTION_OPEN_DOCUMENT
                                                       : Intent.ACTION_OPEN_DOCUMENT_TREE);
                 if (request == OPEN)
@@ -116,7 +103,7 @@ final class ProjectDocuments {
                 break;
             }
         }
-        ToyFixActivity.documentChosen(selection, new File(dir, name).getPath());
+        ToyFixActivity.documentChosen(selection, (selection == COLLECT ? dir : new File(dir, name)).getPath());
     }
     private Uri childList(Uri tree, String parent) {
         return DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent);
@@ -149,6 +136,9 @@ final class ProjectDocuments {
                 case FBX:
                     accepted = lower.endsWith(".fbx");
                     break;
+                case NOTES:
+                    accepted = lower.endsWith(".txt") || lower.endsWith(".md");
+                    break;
                 case POSTPROCESS:
                 case SHADER:
                     accepted = lower.endsWith(".shader");
@@ -163,6 +153,8 @@ final class ProjectDocuments {
                 if (!accepted)
                     throw new IOException("Unexpected file type: " + name);
                 chosen(null, uri, name);
+            } else if (selection == COLLECT) {
+                chosen(uri, null, "ToyFix");
             } else if (request == FOLDER) {
                 List<String> names = new ArrayList<>();
                 try (Cursor c = resolver.query(childList(uri, DocumentsContract.getTreeDocumentId(uri)), INFO,

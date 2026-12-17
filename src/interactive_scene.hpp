@@ -12,6 +12,7 @@
 #include <stdexcept>
 
 struct InteractiveSpec {
+    static constexpr size_t maxColliders = 128;
     struct Channel {
         std::string target, initial;
         std::vector<std::pair<std::string, fs::path>> looks;
@@ -28,6 +29,8 @@ struct InteractiveSpec {
     };
 
     std::map<std::string, MaterialDriver> materialDrivers;
+    HingeMaterialDriver resolveMaterialDriver(const Scene& scene, const std::string& material) const;
+    std::string describeMaterialDriver(const Scene& scene, const std::string& material) const;
     struct Rule { std::string when, condition, actions; };
     std::map<std::string, std::string> inputs, state;
     std::vector<std::pair<std::string, Rule>> rules;

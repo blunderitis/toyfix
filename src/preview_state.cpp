@@ -8,10 +8,12 @@
 
 std::string previewState(const Scene& scene, const fs::path& path, int frame, bool playing,
                          int selected, const Navigation& nav, bool groupSelected, bool dirty,
-                         const InteractiveRun* run) {
+                         const InteractiveRun* run,
+                         const std::vector<std::pair<int, bool>>& secondarySelection) {
     const auto* materialFrames = run ? &run->materialFrames : nullptr;
     std::ostringstream json;
     json << "{\"running\":true,\"scene\":" << jsonString(path.u8string())
+         << ",\"project_text\":" << jsonString(scene.settings.projectText.u8string())
          << ",\"width\":" << scene.width << ",\"height\":" << scene.height
          << ",\"frame\":" << scene.start + frame << ",\"start_frame\":" << scene.start
          << ",\"end_frame\":" << scene.end << ",\"fps\":" << scene.fps
@@ -39,7 +41,13 @@ std::string previewState(const Scene& scene, const fs::path& path, int frame, bo
         json << '}';
     }
     if (run && run->skinOverride()) json << ",\"ragdoll_pose\":true,\"detached_parts\":" << run->detachedParts();
-    json << ",\"selected_node\":";
+    json << ",\"selected_nodes\":[";
+    if (selected >= 0) {
+        for (const auto& entry : secondarySelection)
+            json << jsonString(scene.objects[entry.first].name) << ",";
+        json << jsonString(scene.objects[selected].name);
+    }
+    json << "],\"selected_node\":";
     if (selected < 0) json << "null";
     else json << jsonString(scene.objects[selected].name);
     json << ",\"selected_mesh\":";

@@ -38,6 +38,8 @@ ScreenAxisDrag projectMoveAxis(const Matrix& parentView, const Matrix& projectio
                                char axis, float ndcX, float ndcY);
 std::optional<unsigned> pickMeshPoint(const Object& object, const Matrix& clip,
                                       Viewport view, int x, int y, float scaleX, float scaleY);
+void clearParentAtFrame(Scene& scene, int node, int frame);
+Object duplicateMesh(const Scene& scene, int node, int frame, const BodySettings* body);
 void rotateAroundPivot(Matrix& pose, const Matrix& offset);
 void transformNode(Scene& scene, const std::string& name, char mode, char axis, float amount,
                    bool localRotation = true);

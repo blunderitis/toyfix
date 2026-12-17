@@ -21,6 +21,12 @@ class ProjectScript {
     void validateSensors(const InteractiveSpec& effective) const;
     void event(const ScriptWords &event, InteractiveRun &run, int frame);
 
+    // A Scheme registration has no statically declared action list.
+    template<class Visit> void visitRules(Visit visit) const {
+        for (const auto& entry : handlers) visit(entry.first, nullptr);
+        for (const auto& [event, commands] : actions) visit(event, &commands);
+    }
+
   private:
     struct Binding {
         ProjectScript *self;
@@ -44,3 +50,6 @@ class ProjectScript {
     std::string dispatch(const ScriptWords &key);
     std::string execute(const ScriptWords &words);
 };
+
+std::string describeBehavior(const Scene& scene, int node, const InteractiveSpec& spec,
+                             const ProjectScript* script, bool showPhysics);

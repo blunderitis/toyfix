@@ -34,6 +34,43 @@ void InteractiveRun::fire(const Action& action) {
     }
 }
 
+HingeMaterialDriver InteractiveSpec::resolveMaterialDriver(const Scene& scene, const std::string& name) const {
+    const auto& driver = materialDrivers.at(name);
+    const auto material = scene.materials.find(name);
+    const auto collider = physics.find(driver.hinge);
+    auto invalid = [&materialName = name](const char* reason) {
+        throw std::runtime_error("Material driver " + materialName + ": " + reason);
+    };
+    if (material == scene.materials.end()) invalid("material not found");
+    if (material->second.shader && material->second.shader->hasBufferPasses())
+        invalid("requires an Image-only shader or Phong");
+    if (collider == physics.end() || collider->second.body != "dynamic" ||
+        !collider->second.joint || collider->second.joint->kind != PhysicsCollider::Joint::Kind::hinge)
+        invalid("requires a dynamic hinge");
+    if (!driver.angles) invalid("requires angles");
+    const MaterialKeys* keys = nullptr;
+    std::array<int,2> indices{};
+    if (!driver.clip.empty()) {
+        auto clip = scene.sequence.materialClips.find(driver.clip);
+        if (driver.frames || clip == scene.sequence.materialClips.end() || clip->second.material != name ||
+            clip->second.keys.empty()) invalid("requires a keyed clip targeting this material");
+        indices[1] = clip->second.duration();
+        keys = &clip->second.keys;
+    } else {
+        if (!driver.frames) invalid("requires a material clip");
+        const auto& frames = *driver.frames;
+        if (frames[0] < scene.start || frames[1] > scene.end)
+            invalid("frames must be inside the scene range");
+        indices = {frames[0]-scene.start,frames[1]-scene.start};
+        keys = &material->second.keys;
+    }
+    const auto hinge = std::find_if(scene.objects.begin(), scene.objects.end(), [&](const Object& node) {
+        return !node.batches.empty() && node.matchesSidecarName(driver.hinge);
+    });
+    if (hinge == scene.objects.end()) invalid("hinge mesh not found");
+    return {size_t(hinge - scene.objects.begin()), *driver.angles, indices, keys};
+}
+
 InteractiveRun::InteractiveRun(const Renderer& renderer, fs::path scenePath, const InteractiveSpec& spec, int frame,
                                std::optional<PhysicsEngine> engineOverride, bool record, ProjectScript* script)
     : script(script), looks(renderer.scene.objects.size()), localOffsets(looks.size(), identityMatrix) {
@@ -81,39 +118,12 @@ InteractiveRun::InteractiveRun(const Renderer& renderer, fs::path scenePath, con
     lookAt = spec.orderedLookAt(renderer.scene);
     updateLookAt(renderer.scene, frame);
     for (const auto& [name, driver] : spec.materialDrivers) {
-        const auto material = renderer.scene.materials.find(name);
-        const auto collider = spec.physics.find(driver.hinge);
-        auto invalid = [&materialName = name](const char* reason) {
-            throw std::runtime_error("Material driver " + materialName + ": " + reason);
-        };
-        if (material == renderer.scene.materials.end()) invalid("material not found");
-        if (material->second.shader && material->second.shader->hasBufferPasses())
-            invalid("requires an Image-only shader or Phong");
-        if (collider == spec.physics.end() || collider->second.body != "dynamic" ||
-            !collider->second.joint || collider->second.joint->kind != PhysicsCollider::Joint::Kind::hinge)
-            invalid("requires a dynamic hinge");
-        if (!driver.angles) invalid("requires angles");
-        const MaterialKeys* keys = nullptr;
-        std::array<int,2> indices{};
-        if (!driver.clip.empty()) {
-            auto clip = renderer.scene.sequence.materialClips.find(driver.clip);
-            if (driver.frames || clip == renderer.scene.sequence.materialClips.end() || clip->second.material != name ||
-                clip->second.keys.empty()) invalid("requires a keyed clip targeting this material");
-            indices[1] = clip->second.duration();
-            keys = &clip->second.keys;
-        } else {
-            if (!driver.frames) invalid("requires a material clip");
-            const auto& frames = *driver.frames;
-            if (frames[0] < renderer.scene.start || frames[1] > renderer.scene.end)
-                invalid("frames must be inside the scene range");
-            indices = {frames[0]-renderer.scene.start,frames[1]-renderer.scene.start};
-            keys = &material->second.keys;
-        }
+        const auto binding = spec.resolveMaterialDriver(renderer.scene, name);
         for (size_t i = 0; i < looks.size(); ++i)
             if (looks[i] && renderer.scene.objects[i].material == name)
-                invalid("conflicts with an Interactive shader channel");
-        materialDrivers.emplace(name, HingeMaterialDriver{findNode(driver.hinge, true), *driver.angles, indices, keys});
-        materialFrames.emplace(name, MaterialFrame{double(indices[0]),keys});
+                throw std::runtime_error("Material driver " + name + ": conflicts with an Interactive shader channel");
+        materialDrivers.emplace(name, binding);
+        materialFrames.emplace(name, MaterialFrame{double(binding.frames[0]), binding.keys});
     }
     for (const auto& [name, settle] : spec.settles) {
         if (!settle.aimAt.empty()) {
@@ -234,6 +244,7 @@ InteractiveRun::InteractiveRun(const Renderer& renderer, fs::path scenePath, con
 InteractiveRun::Action InteractiveRun::bindClip(const Scene& scene,const std::string& name,size_t target) const {
     const auto clip = scene.clips.find(name);
     if (clip == scene.clips.end()) throw std::runtime_error("Unknown animation clip: " + name);
+    if (clip->second.keys.empty()) throw std::runtime_error("Empty animation clip: " + name);
     for (const auto& binding : lookAt) if (binding.first == target)
         throw std::runtime_error("A clip and look_at cannot drive the same node");
     if (colliderAncestors.count(target)) throw std::runtime_error("An interaction clip cannot drive a physics collider");

@@ -53,7 +53,7 @@ cmake --build "$native" --target toyfix --parallel "${CMAKE_BUILD_PARALLEL_LEVEL
 
 assets="$work/assets/toyfix"
 mkdir -p "$assets/templates" "$assets/examples/textures" "$work/classes" "$work/dex"
-cp -R "$native"/{fonts,docs} "$assets/"
+cp -R "$native/fonts" "$assets/"
 mkdir -p "$assets/materials" "$assets/examples/looks"
 cp materials/*.mat materials/*.shader "$assets/materials/"
 cp examples/looks/tv-noise.shader "$assets/examples/looks/"

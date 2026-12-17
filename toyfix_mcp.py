@@ -40,6 +40,7 @@ TOOLS = {
              read_only=True),
         tool("attach_window", "Choose which already open ToyFix window this Codex session controls.",
              {"window_id": TEXT}),
+        tool("collect_project", "Copy the current project and assets to a new subfolder in an existing directory. Returns the new scene path and keeps editing the original.", {"directory": TEXT}),
         tool("save_scene", "Save unsaved edits to the open scene.", {}),
         tool("get_record_set", "Inspect the recording mode, eligible nodes and enabled targets.", read_only=True),
         tool("set_record_set", "Set automatic recording, or supply a custom list of eligible node names. Save explicitly to persist.",
@@ -58,31 +59,42 @@ TOOLS = {
              {"clip": TEXT, "node": OPTIONAL_TEXT, "frame": FRAME}),
         tool("move_clip", "Move a strip from the current get_state strips list to an absolute start frame.",
              {"index": FRAME, "frame": FRAME}),
+        tool("set_project_notes", "Reference an existing UTF-8 notes file, or pass null to detach it. Save explicitly.", {"path": OPTIONAL_TEXT}),
+        tool("set_frame_rate", "Set movie frames per second, preserving movie key and cut frames. Save explicitly.", {"fps": {"type": "number", "minimum": 1, "maximum": 1000}}),
+        tool("set_resolution", "Set movie width and height in even pixels, preserving vertical framing. Save explicitly.", {"width": {"type":"integer"}, "height": {"type":"integer"}}),
         tool("set_frame", "Pause and seek to an absolute Blender frame number.", {"frame": {"type": "integer"}}),
         tool("set_playing", "Play or pause the single camera and shader timeline.", {"playing": {"type": "boolean"}}),
+        tool("toggle_selection", "Add or remove one named object. The last added node is active. get_state lists selected_nodes in order.", {"name": TEXT}),
+        tool("clear_parent", "Move a named child to the root and keep its current world pose.", {"name": TEXT}),
+        tool("duplicate_mesh", "Duplicate the selected mesh at its current pose with a parent-space XYZ offset. Copies geometry and body settings, shares its material and selects the copy.", {"offset": VECTOR3}),
+        tool("repeat_duplicate", "Duplicate the selected mesh with the last duplicate offset and select the new copy.", {}),
         tool("select_mesh", "Select a scene node by its exact name, or pass null to clear selection.", {"name": OPTIONAL_TEXT}),
         tool("test_drop", "Preview a generated ragdoll on an isolated floor.", {"name": TEXT}),
         tool("set_drop_bone", "Adjust a named preview bone and retest the fit.", {"name": TEXT, "separate": {"type": "boolean"}}),
         tool("keep_drop", "Keep the preview rig and optionally place the pose at a zero-based sample.", {"sample": FRAME}, optional=("sample",)),
         tool("cancel_drop", "Discard the Test Drop preview."),
+        tool("set_tap_clip", "Play a pose clip on target when the named mesh is tapped in Interactive. Replaces its editor tap action. Omit target and clip to clear.", {"name": TEXT, "target": TEXT, "clip": TEXT}, optional=("target","clip")),
         tool("set_release_cue", "Release a mesh or ragdoll at an absolute movie frame or on contact with a named collider. Omit both to clear.", {"name": TEXT, "frame": FRAME, "contact": TEXT}, optional=("frame","contact")),
         tool("set_look_at", "Aim a node at a target pivot. Pass null to clear. Save explicitly.",
              {"node": TEXT, "target": OPTIONAL_TEXT}),
         tool("set_follow_position", "Add target world displacement from the current frame to the node's authored motion. Pass null to clear. Save explicitly.",
              {"node": TEXT, "target": OPTIONAL_TEXT}),
+        tool("get_shader_info", "Inspect a mesh's assigned shader, passes, texture sources at the playhead and Interactive looks.", {"name": TEXT}, read_only=True),
+        tool("get_behavior", "Inspect declared triggers, actions and tracking for a node.", {"name":TEXT}, read_only=True),
         tool("get_body", "Inspect a mesh's effective rigid body settings.", {"name":TEXT}, read_only=True),
-        tool("set_body", "Set a mesh's rigid body and collision primitive. Box size is XYZ; round shapes use radius and cylinder height. Starting velocity (units/s) and angular_velocity (radians/s) use world axes. Omit them to preserve existing motion.",
+        tool("set_body", "Set a mesh's rigid body and collision primitive. Box size is XYZ; round shapes use radius and cylinder height. Starting velocity (units/s) and angular_velocity (radians/s) use world axes. World XYZ linear_factor and angular_factor range from 0 (locked) to 1 (free). extra_box takes local size XYZ then offset XYZ, or [] to remove. Omitted motion, factors and extra box are preserved.",
              {"name":TEXT,"body":{"type":"string","enum":["none","static","dynamic","kinematic","switchable"]},
               "shape":{"type":"string","enum":["box","sphere","capsule","cylinder","plane"]},"size":VECTOR3,
-              "friction":NUMBER,"bounce":NUMBER,"density":NUMBER,"push":VECTOR3,"velocity":VECTOR3,"angular_velocity":VECTOR3,"sensor":{"type":"boolean"},"local_push":{"type":"boolean"}},
-             optional=("friction","bounce","density","push","local_push","velocity","angular_velocity","sensor")),
+              "friction":NUMBER,"bounce":NUMBER,"density":NUMBER,"push":VECTOR3,"velocity":VECTOR3,"angular_velocity":VECTOR3,"linear_factor":VECTOR3,"angular_factor":VECTOR3,
+              "extra_box":{"type":"array","items":NUMBER,"minItems":0,"maxItems":6},"sensor":{"type":"boolean"},"local_push":{"type":"boolean"}},
+             optional=("friction","bounce","density","push","local_push","velocity","angular_velocity","linear_factor","angular_factor","extra_box","sensor")),
         tool("add_spline", "Create and select an editor spline through ordered world-space control points.",
              {"name": TEXT, "points": {"type":"array","minItems":2,"items":VECTOR3}}),
         tool("bake_spline", "Place an editable one-key-per-frame pose clip on a target node over an inclusive absolute frame range.",
              {"spline":TEXT, "target":TEXT, "start":FRAME, "end":FRAME, "track_location":{"type":"boolean"}, "track_rotation":{"type":"boolean"}}),
-        tool("add_primitive", "Create and select a primitive at the active node origin, or at the world origin with no selection. Dimensions are local X/Y/Z extents. Plane and Disc use X/Z.",
+        tool("add_primitive", "Create and select a root primitive. Supply a parent name to create a child at its local origin. Dimensions are local X/Y/Z extents. Plane and Disc use X/Z.",
              {"kind": {"type": "string", "enum": ["Plane", "Box", "Cylinder", "Torus", "Disc"]},
-              "dimensions": VECTOR3}),
+              "dimensions": VECTOR3, "parent": TEXT}, optional=("parent",)),
         tool("add_rectangle", "Add a UV-mapped rectangle with a world-space center, facing the camera orientation at the current frame. Selects the new mesh in the live scene.",
              {"name": TEXT, "x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"},
               "width": {"type": "number", "exclusiveMinimum": 0},
@@ -302,6 +314,11 @@ class ToyFix:
             return self.request(name)
         if name == "get_state":
             return self.request(name) if self.target() else {"running": False}
+        if name == "collect_project":
+            folder = (ROOT / args["directory"]).resolve(strict=True)
+            if not folder.is_dir() or not args["directory"]:
+                raise ValueError("Choose an existing destination directory")
+            return self.request(name, str(folder))
         if name == "open_scene":
             return self.open(local_path(args["path"], ".toyfix", must_exist=True))
         if name in {"create_clip", "open_clip", "create_material", "inspect_camera", "focus_view", "select_mesh", "remove_mesh"}:
@@ -320,6 +337,10 @@ class ToyFix:
             return self.request(name, str(args.get("sample", -1)))
         if name == "cancel_drop":
             return self.request(name)
+        if name == "set_tap_clip":
+            if ("target" in args) != ("clip" in args):
+                raise ValueError("Choose both a target and a clip")
+            return self.request(name, " ".join(quoted_token(args.get(k, "")) for k in ("name", "target", "clip")))
         if name == "set_release_cue":
             if "contact" in args and "frame" in args:
                 raise ValueError("Choose either a frame or a contact source")
@@ -331,7 +352,7 @@ class ToyFix:
             return self.request(name, quoted_token(args["name"]) + " " + cue)
         if name in {"set_look_at", "set_follow_position"}:
             return self.request(name, f'{quoted_token(args["node"])} {quoted_token(args["target"] or "")}')
-        if name == "get_body":
+        if name in {"get_body", "get_behavior", "get_shader_info"}:
             return self.request(name, quoted_token(args["name"]))
         if name == "set_body":
             shape = ["box", "sphere", "capsule", "cylinder", "plane"].index(args["shape"])
@@ -341,8 +362,16 @@ class ToyFix:
                 fields.append(int(key in args))
                 if key in args:
                     fields.append(args[key])
+            if "extra_box" in args:
+                box = args["extra_box"]
+                if len(box) not in (0, 6):
+                    raise ValueError("Expected size XYZ and offset XYZ, or [] to remove the extra box")
+                fields.extend(["@box", int(bool(box)), *box])
             if "sensor" in args:
                 fields.extend(["@sensor", int(args["sensor"])])
+            for field, tag in (("linear_factor", "@linear"), ("angular_factor", "@angular")):
+                if field in args:
+                    fields.extend([tag, *args[field]])
             if "velocity" in args or "angular_velocity" in args:
                 fields.append("@motion")
                 for key in ("velocity", "angular_velocity"):
@@ -353,8 +382,17 @@ class ToyFix:
             return self.request(name, " ".join([quoted_token(args["name"]),str(len(points)),*(str(v) for p in points for v in p)]))
         if name == "bake_spline":
             return self.request(name, " ".join([quoted_token(args["spline"]),quoted_token(args["target"]),str(args["start"]),str(args["end"]),str(int(args["track_location"])),str(int(args["track_rotation"]))]))
+        if name == "duplicate_mesh":
+            return self.request(name, " ".join(map(str, args["offset"])))
+        if name == "repeat_duplicate":
+            return self.request(name)
+        if name in {"clear_parent", "toggle_selection"}:
+            return self.request(name, args["name"])
         if name == "add_primitive":
-            return self.request(name, " ".join([args["kind"], *map(str, args["dimensions"])]))
+            values = [args["kind"], *map(str, args["dimensions"])]
+            if "parent" in args:
+                values.append(quoted_token(args["parent"]))
+            return self.request(name, " ".join(values))
         if name == "add_rectangle":
             name_token = quoted_token(args["name"])
             numbers = " ".join(str(args[key]) for key in ("width", "height", "x", "y", "z"))
@@ -460,6 +498,17 @@ class ToyFix:
             return self.request(name, f'{args["x"]} {args["y"]} {args["zoom"]}')
         if name == "set_playing":
             return self.request(name, json.dumps(args["playing"]))
+        if name == "set_project_notes":
+            if args["path"] is None:
+                return self.request(name)
+            path = (ROOT / args["path"]).resolve()
+            if not path.is_file() or "\n" in str(path) or "\r" in str(path):
+                raise ValueError(f"Expected a notes file: {path}")
+            return self.request(name, str(path))
+        if name == "set_frame_rate":
+            return self.request(name, str(args["fps"]))
+        if name == "set_resolution":
+            return self.request(name, f'{args["width"]} {args["height"]}')
         if name == "set_frame":
             return self.request(name, str(args["frame"]))
         state = self.request("get_state")

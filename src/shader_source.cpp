@@ -27,7 +27,7 @@ int bufferIndex(const std::string& name) {
     return -1;
 }
 
-ShaderChannel parseChannel(const fs::path& shader, std::string value) {
+ShaderChannel parseChannel(const fs::path& shader, std::string value, size_t& nameLength) {
     ShaderChannel channel;
     std::vector<std::pair<std::string, std::string>> options;
     static const std::regex option(R"([ \t]+(\w+)=(\S+)$)");
@@ -36,6 +36,7 @@ ShaderChannel parseChannel(const fs::path& shader, std::string value) {
         options.emplace_back(match[1].str(), lower(match[2].str()));
         value = trim(match.prefix().str());
     }
+    nameLength = value.size();
     channel.buffer = bufferIndex(lower(value));
     if (channel.buffer >= 0) {
         channel.repeat = false;
@@ -62,7 +63,7 @@ ShaderChannel parseChannel(const fs::path& shader, std::string value) {
 }
 }
 
-ShaderPasses loadShader(const fs::path& path) {
+static ShaderPasses parseShader(const fs::path& path, std::ostream* copy, const AssetCopy& imageReference) {
     ProjectInput in(path);
     if (!in) throw std::runtime_error("Cannot open " + path.u8string());
     ShaderPasses passes;
@@ -73,8 +74,28 @@ ShaderPasses loadShader(const fs::path& path) {
     int number = 0, tab = 4;
     static const std::regex channelLine(R"(^[ \t]*//[ \t]*iChannel([0-3])[ \t]*:[ \t]*(.+)[ \t]*$)");
     while (std::getline(in, line)) {
+        // Keep the original tabs, comments, attribution and channel options in a collected copy.
+        std::string original;
+        if (copy) original = line;
         ++number;
         if (number == 1 && line.compare(0, 3, "\xef\xbb\xbf") == 0) line.erase(0, 3);
+        std::smatch match;
+        const bool channel = tab >= 0 && std::regex_match(line, match, channelLine);
+        if (channel) {
+            if (!passes[tab]) passes[tab].emplace();
+            auto& slot = passes[tab]->channels[match[1].str()[0] - '0'];
+            if (slot) throw std::runtime_error("Duplicate channel at line " + std::to_string(number));
+            size_t length;
+            slot = parseChannel(path, trim(match[2].str()), length);
+            if (copy && !slot->image.empty()) {
+                const auto offset = original.size() - line.size() + match.position(2);
+                original.replace(offset, length, imageReference(slot->image).generic_u8string());
+            }
+        }
+        if (copy) {
+            *copy << original;
+            if (!in.eof()) *copy << '\n';
+        }
         if (line.compare(0, 3, "***") == 0) {
             if (!hasTabs && !trim(code[4].str()).empty())
                 throw std::runtime_error("Code before the first shader tab");
@@ -98,12 +119,6 @@ ShaderPasses loadShader(const fs::path& path) {
             common << line << '\n';
         } else if (tab >= 0) {
             if (!passes[tab]) passes[tab].emplace();
-            std::smatch match;
-            if (std::regex_match(line, match, channelLine)) {
-                auto& slot = passes[tab]->channels[match[1].str()[0] - '0'];
-                if (slot) throw std::runtime_error("Duplicate channel at line " + std::to_string(number));
-                slot = parseChannel(path, trim(match[2].str()));
-            }
             code[tab] << line << '\n';
         }
     }
@@ -146,4 +161,17 @@ in vec2 meshUV;
             "); toyfixPixel = color; }\n";
     }
     return passes;
+}
+
+ShaderPasses loadShader(const fs::path& path) {
+    return parseShader(path,nullptr,{});
+}
+
+void copyShaderSource(const fs::path& path, const fs::path& target, const AssetCopy& copyImage) {
+    std::ofstream out(target,std::ios::binary);
+    parseShader(path,&out,[&](const fs::path& image) {
+        return copyImage(image).lexically_relative(target.parent_path());
+    });
+    out.close();
+    if (!out) throw std::runtime_error("Cannot write " + target.u8string());
 }

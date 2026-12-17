@@ -13,8 +13,8 @@
 #include <set>
 #include <stdexcept>
 
-inline void loadAnimation(Scene& scene, fs::path path) {
-    path = projectFile(path,"animation",scene.language);
+inline void loadAnimation(Scene& scene, const fs::path& source) {
+    const auto path = projectFile(source,"animation",scene.language);
     if (!projectExists(path)) return;
     std::istringstream in(readProjectAnimation(path));
     size_t lineNumber = 0;
@@ -91,6 +91,8 @@ inline void loadAnimation(Scene& scene, fs::path path) {
                 materialClip = &inserted.first->second;
             } else if (section == "materials") {
                 const auto found = scene.materials.find(key);
+                if (found == scene.materials.end())
+                    requireCompanion(source,scene.language,"mat","animated material '" + key + "'");
                 if (found == scene.materials.end() || !found->second.keys.empty())
                     fail("Unknown or duplicate material animation");
                 material = &found->second;
@@ -102,8 +104,12 @@ inline void loadAnimation(Scene& scene, fs::path path) {
             }
         } else if (materialClip && indent == 4 && key == "material" && !material) {
             std::istringstream input(value);
-            if (!(input >> std::quoted(materialClip->material)) || !(input >> std::ws).eof()
-                || !scene.materials.count(materialClip->material)) fail("Unknown clip material");
+            if (!(input >> std::quoted(materialClip->material)) || !(input >> std::ws).eof())
+                fail("Invalid clip material");
+            if (!scene.materials.count(materialClip->material)) {
+                requireCompanion(source,scene.language,"mat","clip material '" + materialClip->material + "'");
+                fail("Unknown clip material");
+            }
             material = &scene.materials.at(materialClip->material);
         } else if (material && indent == 4 && value.empty()) {
             int frame;
@@ -127,6 +133,8 @@ inline void loadAnimation(Scene& scene, fs::path path) {
                     !(values >> token) || token != (c + 1 == property.components ? ']' : ','))
                     fail("Material property type mismatch");
             }
+            if (property.image && property.values[0] > 0 && scene.images.empty())
+                requireCompanion(source,scene.language,"images","animated image references");
             if (property.image) validateImageId(scene.images,property.values[0]);
             if (!(values >> std::ws).eof() || !materialKey->emplace(key, property).second)
                 fail("Invalid or duplicate material value");

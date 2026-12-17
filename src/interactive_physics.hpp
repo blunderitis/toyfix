@@ -11,7 +11,6 @@
 class btDiscreteDynamicsWorld;
 
 struct PhysicsCollider : BodySettings {
-    struct Box { Vector size, offset; };
     struct Joint {
         enum class Kind { hinge, ball, slider, fixed };
         Kind kind;
@@ -19,9 +18,8 @@ struct PhysicsCollider : BodySettings {
         std::array<float, 2> limits{};
     };
 
-    std::optional<Box> extraBox;
     std::optional<Joint> joint;
-    std::optional<Vector> spin, linearFactor, angularFactor;
+    std::optional<Vector> spin;
     std::optional<Vector> resetBounds;
     std::optional<float> ccdRadius;
     std::optional<unsigned> layers;

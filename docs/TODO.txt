@@ -93,12 +93,6 @@ TBD
 - Show a driven material's hinge and clip in the material inspector. Include
   the hinge angle endpoints and support older projects that map to scene frames.
   Check Ocean, Floodgate and OceanResponse in physics tutorial lesson 5.
-- Summarize authored advanced collider settings in the body editor: offset
-  box, reset bounds, continuous-collision radius and collision layers. Show
-  values and units before deciding which settings need interactive editing.
-- Prototype joint authoring with one hinge. Select the bodies, place and move
-  the anchor in the viewport, adjust the axis and limits, and test the swing.
-  Evaluate ball, slider and fixed joints after the hinge workflow is usable.
 - After the Behavior inspector, try a small When → Do editor for tap → play
   clip and contact → release body. Reuse existing release cues where they fit.
   Keep arbitrary conditions and Scheme handlers in project source.
@@ -108,3 +102,11 @@ TBD
 - Extend Project notes with a file picker, current filename and Clear action.
   Keep F4 as the reader. Choose a UTF-8 notes file, save and reopen the project,
   then clear the reference and verify that the notes file itself is preserved.
+
+Deferred beyond 1.0
+- Summarize authored advanced collider settings in the body editor: offset
+  box, reset bounds, continuous-collision radius and collision layers. Show
+  values and units before deciding which settings need interactive editing.
+- Prototype joint authoring with one hinge. Select the bodies, place and move
+  the anchor in the viewport, adjust the axis and limits, and test the swing.
+  Evaluate ball, slider and fixed joints after the hinge workflow is usable.
