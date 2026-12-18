@@ -1,5 +1,7 @@
 #include "viewport_edit.hpp"
+#include "viewport_camera.hpp"
 #include "node_names.hpp"
+#include "rotation.hpp"
 #include "spline.hpp"
 
 #include <algorithm>
@@ -45,6 +47,7 @@ ParentViewBasis parentViewBasis(const Matrix& parentView) {
 } // namespace
 
 Matrix trackballOffset(const Matrix& parentView, float dx, float dy) {
+    if (dx == 0 && dy == 0) return identityMatrix;
     const auto [rowX, rowY, rowZ, determinant] = parentViewBasis(parentView);
     if (!std::isfinite(determinant) || determinant == 0)
         throw std::runtime_error("Cannot rotate under a singular parent transform");
@@ -161,28 +164,155 @@ std::optional<unsigned> pickMeshPoint(const Object& object, const Matrix& clip,
     return picked;
 }
 
-void VertexSnapDrag::begin(const Scene& scene, size_t edited, const std::vector<Matrix>& world,
-           const MeshSelection* selection, const Matrix& worldToClip,
-           Viewport viewport, float x, float y, char lockedAxis, int frame) {
+namespace {
+MeshPoint pointIn(const Matrix& transform, const MeshPoint& point) {
+    MeshPoint result;
+    for (int i = 0; i < 3; ++i)
+        result[i] = transform[12+i] + transform[i]*point[0] + transform[4+i]*point[1] + transform[8+i]*point[2];
+    return result;
+}
+
+bool insideGrid(const EditorGrid& grid, const MeshPoint& p) {
+    const auto& layout = grid.layout();
+    return !layout.halfWidth || (std::abs(p[0]-grid.center[0]) <= layout.halfWidth &&
+                                 std::abs(p[2]-grid.center[2]) <= layout.halfDepth);
+}
+} // namespace
+
+std::optional<MeshPoint> gridHit(const EditorGrid& grid, const Camera& camera, Viewport view, float x, float y) {
+    auto ray = previewRay(camera,2*(x-view.x)/view.width-1,2*(y-view.y)/view.height-1);
+    if (!ray) return {};
+    const auto& [a,b] = *ray;
+    if (std::abs(b[1]-a[1]) < 1e-6f) return {};
+    const float t = (grid.center[1]-a[1]) / (b[1]-a[1]);
+    MeshPoint point{a[0]+t*(b[0]-a[0]),grid.center[1],a[2]+t*(b[2]-a[2])};
+    if (!projectMeshPoint(point,compose(camera.projection,camera.view),view)) return {};
+    return point;
+}
+
+Matrix selectionPivot(const std::vector<int>& nodes, const std::vector<Matrix>& world) {
+    Matrix pivot = identityMatrix;
+    for (int i = 12; i < 15; ++i) {
+        double sum = 0;
+        for (int node : nodes) sum += world.at(node)[i];
+        pivot[i] = float(sum / nodes.size());
+    }
+    return pivot;
+}
+
+Matrix selectionOffset(char mode, char axis, float amount) {
+    if (!std::isfinite(amount) || (mode == 's' && amount <= 0))
+        throw std::runtime_error("Scale must be positive and transform values must be finite");
+    AnimationKey offset;
+    if (mode == 'm') offset.translate[axis ? axis-'x' : 0] = amount;
+    else if (mode == 'r') offset.rotate[axis ? axis-'x' : 2] = amount;
+    else if (axis) offset.scale[axis-'x'] = amount;
+    else offset.scale.fill(amount);
+    return animationMatrix(offset);
+}
+
+SelectionTransform::SelectionTransform(const Scene& scene, const std::vector<int>& nodes, int frame)
+    : moving(scene.objects.size()), playhead(frame) {
+    const auto world = scene.worldPoses(frame);
+    pivot = selectionPivot(nodes,world);
+    for (int node : nodes) moving.at(node) = true;
+    // Parents precede children. A selected descendant inherits the edit once,
+    // even if there are unselected nodes between it and a selected ancestor.
+    for (size_t i = 0; i < moving.size(); ++i) {
+        const auto& node = scene.objects[i];
+        if (node.parent >= 0 && moving[node.parent]) {
+            moving[i] = true;
+        } else if (moving[i]) {
+            const auto& parent = node.parent < 0 ? identityMatrix : world[node.parent];
+            if (!parentViewBasis(parent).determinant)
+                throw std::runtime_error("Cannot transform " + node.name + " under a singular parent");
+            roots.push_back({i,parent,inverseAffine(parent),node.poses});
+        }
+    }
+}
+
+void SelectionTransform::restore(std::vector<Object>& objects) const {
+    for (const auto& root : roots) objects[root.index].poses = root.poses;
+}
+
+bool SelectionTransform::changed(const Scene& scene) const {
+    for (const auto& root : roots)
+        if (scene.objects[root.index].poses != root.poses) return true;
+    return false;
+}
+
+void SelectionTransform::apply(Scene& scene, Matrix offset, bool step) {
+    // Arrow keys accumulate. Pointer motion is absolute from the drag start.
+    const auto delta = compose(offset,steps);
+    if (delta == identityMatrix) {
+        restore(scene.objects);
+        if (step) steps = delta;
+        return;
+    }
+    const bool moveOnly = std::equal(delta.begin(),delta.begin()+12,identityMatrix.begin());
+    const auto aroundPivot = compose(pivot,compose(delta,inverseAffine(pivot)));
+    try {
+        for (const auto& root : roots) {
+            auto& poses = scene.objects[root.index].poses;
+            poses = root.poses;
+            if (poses.empty()) poses.push_back(identityMatrix);
+            if (moveOnly) {
+                // Transform a direction without rounding the original basis or
+                // losing small moves to cancellation at a distant pivot.
+                for (int i = 0; i < 3; ++i) {
+                    float distance = 0;
+                    for (int j = 0; j < 3; ++j) distance += root.inverse[4*j+i]*delta[12+j];
+                    for (auto& pose : poses) pose[12+i] += distance;
+                }
+            } else {
+                const auto local = compose(root.inverse,compose(aroundPivot,root.parent));
+                for (auto& pose : poses) pose = compose(local,pose);
+            }
+            for (const auto& pose : poses)
+                if (!std::all_of(pose.begin(),pose.end(),[](float v){ return std::isfinite(v); }))
+                    throw std::runtime_error("Transform exceeds the numeric range");
+        }
+        const auto world = scene.worldPoses(playhead);
+        for (size_t i = 0; i < world.size(); ++i) {
+            if (!moving[i]) continue;
+            if (!std::all_of(world[i].begin(),world[i].end(),[](float v){ return std::isfinite(v); }))
+                throw std::runtime_error("Transform exceeds the numeric range");
+            if (scene.objects[i].isCamera()) inverseAffine(world[i]);
+        }
+    } catch (...) {
+        restore(scene.objects);
+        throw;
+    }
+    if (step) steps = delta;
+}
+
+void MoveSnapDrag::begin(const Scene& scene, size_t edited, const std::vector<Matrix>& world,
+                         const MeshSelection* selection, bool pose, const Camera& cam,
+                         Viewport viewport, float x, float y, char lockedAxis, int frame,
+                         const SelectionTransform* group) {
     view = viewport;
-    anchor.reset();
+    camera = cam;
+    grid = scene.settings.grid;
+    vertexAnchor.reset();
+    origin.reset();
     marker.reset();
     axis.reset();
     targets.clear();
 
-    const auto& editedNode = scene.objects[edited];
-    const Matrix& basis = selection ? world[edited] :
-        editedNode.parent < 0 ? identityMatrix : world[editedNode.parent];
-    clip = compose(worldToClip, basis);
-    const auto [rowX, rowY, rowZ, determinant] = parentViewBasis(basis);
-    const MeshPoint rows[]{rowX, rowY, rowZ};
-    if (!std::isfinite(determinant) || determinant == 0) return;
+    // Offsets are in parent space, mesh space, or the pose key's base space.
+    const auto& node = scene.objects[edited];
+    const auto& base = node.poses.empty() ? identityMatrix : node.poses[node.poses.size()==1 ? 0 : frame];
+    basis = selection ? world[edited] : group || node.parent < 0 ? identityMatrix : world[node.parent];
+    if (group) origin = MeshPoint{group->pivot[12],group->pivot[13],group->pivot[14]};
+    if (pose) basis = compose(basis,base);
+    if (!parentViewBasis(basis).determinant) return;
+    inverse = inverseAffine(basis);
+    clip = compose(compose(camera.projection,camera.view),basis);
     if (lockedAxis) {
-        const int col = lockedAxis - 'x';
-        const auto& base = selection || editedNode.poses.empty() ? identityMatrix :
-            editedNode.poses[editedNode.poses.size() == 1 ? 0 : frame];
-        MeshPoint direction{base[4 * col], base[4 * col + 1], base[4 * col + 2]};
-        const auto length = std::hypot(direction[0], direction[1], direction[2]);
+        const int col = 4*(lockedAxis-'x');
+        const auto& axes = selection || pose || group ? identityMatrix : base;
+        MeshPoint direction{axes[col],axes[col+1],axes[col+2]};
+        float length = std::hypot(direction[0],direction[1],direction[2]);
         if (!(length > 0)) return;
         for (auto& v : direction) v /= length;
         axis = direction;
@@ -191,69 +321,271 @@ void VertexSnapDrag::begin(const Scene& scene, size_t edited, const std::vector<
     std::vector<bool> subtree(scene.objects.size());
     float best = std::numeric_limits<float>::infinity();
     for (size_t object = 0; object < scene.objects.size(); ++object) {
-        const auto parent = scene.objects[object].parent;
-        subtree[object] = object == edited || (parent >= 0 && subtree[parent]);
-        const auto& transform = world[object];
+        const int parent = scene.objects[object].parent;
+        subtree[object] = group ? group->moving[object] : object == edited || (parent >= 0 && subtree[parent]);
+        const auto local = compose(inverse,world[object]);
+        const MeshPoint center{local[12],local[13],local[14]};
+        if (object == edited && !selection && !group) origin = center;
+        if (grid.origins && !subtree[object])
+            if (auto screen = projectMeshPoint(center,clip,view)) targets.push_back({center,*screen,false});
+
+        if (!grid.vertices && (!selection || object != edited)) continue;
         for (const auto& [id, vertex] : meshPoints(scene.objects[object])) {
             const bool moving = selection ? object == edited && selection->count(id) : subtree[object];
-            MeshPoint point = vertex;
-            if (!selection || object != edited) {
-                MeshPoint relative{};
-                for (int i = 0; i < 3; ++i) {
-                    relative[i] = transform[12 + i] - basis[12 + i];
-                    for (int j = 0; j < 3; ++j) relative[i] += transform[4 * j + i] * vertex[j];
-                }
-                for (int i = 0; i < 3; ++i) point[i] = dot(rows[i], relative) / determinant;
-            }
-            const auto screen = projectMeshPoint(point, clip, view);
+            if (!moving && !grid.vertices) continue;
+            const auto point = pointIn(local,vertex);
+            const auto screen = projectMeshPoint(point,clip,view);
             if (!screen) continue;
             if (moving) {
-                const float distance = std::hypot(screen->x - x, screen->y - y);
-                if (distance < best) {
-                    best = distance;
-                    anchor = point;
-                }
-            } else {
-                targets.push_back({point, *screen});
+                const float distance = std::hypot(screen->x-x,screen->y-y);
+                if (distance < best) { best = distance; vertexAnchor = point; }
+            } else targets.push_back({point,*screen,true});
+        }
+    }
+    if (selection) origin = vertexAnchor;
+    if (!vertexAnchor) vertexAnchor = origin;
+}
+
+MeshPoint MoveSnapDrag::snap(MeshPoint offset, float x, float y) {
+    marker.reset();
+    if (!origin) return offset;
+    auto moved = [&](MeshPoint point) {
+        for (int i=0;i<3;++i) point[i] += offset[i];
+        return point;
+    };
+    const auto center = projectMeshPoint(moved(*origin),clip,view);
+    const auto vertex = projectMeshPoint(moved(*vertexAnchor),clip,view);
+    constexpr float snapRadius = 14, cursorPreference = 3;
+    float best = snapRadius;
+    MeshPoint result = offset;
+    auto consider = [&](const Target& target, const char* label) {
+        const auto& anchor = target.vertex ? *vertexAnchor : *origin;
+        const auto& screen = target.vertex ? vertex : center;
+        MeshPoint candidate;
+        for (int i=0;i<3;++i) candidate[i] = target.point[i]-anchor[i];
+        if (axis) {
+            const float along = dot(candidate,*axis);
+            for (int i=0;i<3;++i)
+                if (std::abs(candidate[i]-along*(*axis)[i]) > .00001f) return;
+        }
+        float distance = std::hypot(target.screen.x-x,target.screen.y-y);
+        if (screen) distance = std::min(distance,cursorPreference +
+            std::hypot(target.screen.x-screen->x,target.screen.y-screen->y));
+        if (distance < best || (marker && distance == best && target.screen.depth < marker->depth)) {
+            marker = target.screen;
+            result = candidate;
+            best = distance;
+            kind = label;
+        }
+    };
+    for (const auto& target : targets) consider(target,target.vertex ? "vertex" : "origin");
+    if (!grid.visible || !grid.intersections) return result;
+
+    // Generate nearby intersections only. The infinite grid never becomes a point cloud.
+    auto nearest = [&](float value,int i) {
+        return grid.center[i] + EditorGrid::spacing * std::round((value-grid.center[i])/EditorGrid::spacing);
+    };
+    auto candidate = [&](const MeshPoint& world) {
+        if (!insideGrid(grid,world)) return;
+        const auto local = pointIn(inverse,world);
+        if (auto screen = projectMeshPoint(local,clip,view)) consider({local,*screen,false},"grid");
+    };
+    if (axis) {
+        // Snap along the locked axis, preserving height and the other coordinates.
+        const auto p = pointIn(basis,moved(*origin));
+        if (!insideGrid(grid,p)) return result;
+        MeshPoint dir{};
+        for (int i=0;i<3;++i)
+            for (int j=0;j<3;++j) dir[i] += basis[4*j+i]*(*axis)[j];
+        int major = 0;
+        for (int i=1;i<3;++i) if (std::abs(dir[i]) > std::abs(dir[major])) major = i;
+        if (dir[major] != 0) {
+            const float travel = (nearest(p[major],major)-p[major])/dir[major];
+            auto hit = p;
+            for (int i=0;i<3;++i) hit[i] += travel*dir[i];
+            candidate(hit);
+        }
+    } else {
+        auto intersection = [&](float sx,float sy) {
+            const auto hit = gridHit(grid,camera,view,sx,sy);
+            if (!hit || !insideGrid(grid,*hit)) return;
+            candidate({nearest((*hit)[0],0),grid.center[1],nearest((*hit)[2],2)});
+        };
+        intersection(x,y);
+        if (center) intersection(center->x,center->y);
+    }
+    return result;
+}
+
+NodeTransform nodeTransform(const Scene& scene, int index, int frame) {
+    const auto& node = scene.objects.at(index);
+    NodeTransform result;
+    Scene::PoseSources sources;
+    auto local = scene.sequencePose(node, frame, &sources);
+    if (node.tracking.active() || (scene.previewKey && scene.previewKey->first == index)) {
+        // Tracking is evaluated in world space, after the movie channels.
+        const auto world = scene.worldPoses(frame);
+        local = node.parent < 0 ? world[index] : compose(inverseAffine(world[node.parent]),world[index]);
+        result.readOnly = node.tracking.active() ? "Tracking controls this node. See Object > Behavior." :
+                                                  "Finish editing the pose first.";
+    } else if (node.poses.size() > 1 || !node.animation.empty()) {
+        result.readOnly = "This node has sampled or keyed motion. Edit its animation.";
+    }
+    for (auto source : sources) {
+        if (!source || !result.readOnly.empty()) continue;
+        result.readOnly = source->clip + " controls this pose. Inspect animation with O, I.";
+    }
+
+    auto& pose = result.values;
+    std::copy_n(local.begin()+12, 3, pose.translate.begin());
+    MeshPoint axes[3]{};
+    for (int i = 0; i < 3; ++i) {
+        const auto col = local.data()+4*i;
+        pose.scale[i] = std::hypot(col[0],col[1],col[2]);
+        if (pose.scale[i] > 0)
+            for (int j = 0; j < 3; ++j) axes[i][j] = col[j]/pose.scale[i];
+    }
+    // Never flatten a reflected, singular or sheared import into a TRS pose.
+    constexpr float orthogonalTolerance = 1.e-5f;
+    result.hasRotation = dot(axes[0],cross(axes[1],axes[2])) > 0;
+    for (int i = 0; i < 3; ++i)
+        if (std::abs(dot(axes[i],axes[(i+1)%3])) > orthogonalTolerance) result.hasRotation = false;
+    if (result.hasRotation) {
+        pose.rotate = rotationDegrees(axes[0],axes[1],axes[2]);
+        for (auto& angle : pose.rotate) if (angle == 0) angle = 0; // Avoid displaying negative zero.
+    } else if (result.readOnly.empty()) {
+        result.readOnly = "This transform has shear, reflection or a zero axis.";
+    }
+
+    // Local geometry bounds are independent of the pivot and parent scale.
+    MeshPoint low{}, high{};
+    bool first = true;
+    for (const auto& batch : node.batches)
+        for (const auto& v : batch.vertices) {
+            for (int i = 0; i < 3; ++i) {
+                low[i] = first ? v.position[i] : std::min(low[i],v.position[i]);
+                high[i] = first ? v.position[i] : std::max(high[i],v.position[i]);
+            }
+            first = false;
+        }
+    if (!first) result.meshSize = MeshPoint{high[0]-low[0], high[1]-low[1], high[2]-low[2]};
+    return result;
+}
+
+std::optional<MeshPoint> NodeTransform::scaledSize(const MeshPoint& scale) const {
+    auto size = meshSize;
+    if (size)
+        for (int i = 0; i < 3; ++i) (*size)[i] *= scale[i];
+    return size;
+}
+
+Matrix NodeTransform::updated(const Matrix& base, const AnimationKey& next) const {
+    if (!readOnly.empty()) throw std::runtime_error(readOnly);
+    for (int i = 0; i < 3; ++i)
+        if (!std::isfinite(next.translate[i]) || !std::isfinite(next.rotate[i]) ||
+            !std::isfinite(next.scale[i]) || next.scale[i] <= 0)
+            throw std::runtime_error("Use finite values and positive scale factors");
+
+    if (auto size = scaledSize(next.scale))
+        for (auto extent : *size)
+            if (!std::isfinite(extent)) throw std::runtime_error("Mesh size exceeds the numeric range");
+
+    // Preserve the original basis when only moving or resizing the object.
+    if (values.rotate != next.rotate) return animationMatrix(next);
+    auto pose = base;
+    for (int i = 0; i < 3; ++i) {
+        pose[12+i] = next.translate[i];
+        if (values.scale[i] != next.scale[i])
+            for (int j = 0; j < 3; ++j) pose[4*i+j] = (base[4*i+j] / values.scale[i]) * next.scale[i];
+    }
+    return pose;
+}
+
+bool applyMeshTransform(Scene& scene, int index, int frame, TransformPart part) {
+    auto& node = scene.objects.at(index);
+    if (node.batches.empty() || node.skin)
+        throw std::runtime_error("Apply Transform needs a mesh without skinning");
+    const auto current = nodeTransform(scene,index,frame);
+    if (!current.readOnly.empty()) throw std::runtime_error(current.readOnly);
+    const auto base = node.poses.empty() ? identityMatrix : node.poses.front();
+    auto retained = base;
+    auto baked = identityMatrix;
+    // retained * baked == base. Work on the basis directly to avoid an
+    // Euler round trip and cancellation between large translations.
+    const auto& scale = current.values.scale;
+    const bool location = part == TransformPart::location || part == TransformPart::all;
+    if (part == TransformPart::location) {
+        const auto inverse = inverseAffine(base);
+        std::fill_n(retained.begin()+12,3,0.f);
+        for (int i = 0; i < 3; ++i) baked[12+i] = -inverse[12+i];
+    } else if (part == TransformPart::scale) {
+        for (int axis = 0; axis < 3; ++axis) {
+            baked[5*axis] = scale[axis];
+            for (int row = 0; row < 3; ++row) retained[4*axis+row] /= scale[axis];
+        }
+    } else {
+        baked = base;
+        retained = identityMatrix;
+        if (!location) {
+            std::copy_n(base.begin()+12,3,retained.begin()+12);
+            std::fill_n(baked.begin()+12,3,0.f);
+        }
+        if (part == TransformPart::rotation) {
+            // With nonuniform scale, the mesh needs S^-1 * R * S.
+            for (int row = 0; row < 3; ++row) {
+                retained[5*row] = scale[row];
+                for (int col = 0; col < 3; ++col) baked[4*col+row] /= scale[row];
             }
         }
     }
-}
+    if (retained == base) return false;
 
-MeshPoint VertexSnapDrag::snap(MeshPoint offset, float x, float y) {
-    marker.reset();
-    if (!anchor) return offset;
-    MeshPoint moved = *anchor;
-    for (int i = 0; i < 3; ++i) moved[i] += offset[i];
-    const auto screen = projectMeshPoint(moved, clip, view);
-    const Target* closest = nullptr;
-    MeshPoint closestOffset{};
-    float best = 14;
-    for (const auto& target : targets) {
-        MeshPoint candidate{};
-        for (int i = 0; i < 3; ++i) candidate[i] = target.point[i] - (*anchor)[i];
-        if (axis) {
-            const float along = dot(candidate, *axis);
-            bool aligned = true;
-            for (int i = 0; i < 3; ++i)
-                if (std::abs(candidate[i] - along * (*axis)[i]) > .00001f) aligned = false;
-            if (!aligned) continue;
-        }
-        const float cursorDistance = std::hypot(target.screen.x - x, target.screen.y - y);
-        const float anchorDistance = screen ? std::hypot(target.screen.x - screen->x,
-                                                         target.screen.y - screen->y) :
-                                               std::numeric_limits<float>::infinity();
-        const float distance = std::min(cursorDistance, anchorDistance + 3);
-        if (distance < best ||
-            (closest && distance == best && target.screen.depth < closest->screen.depth)) {
-            closest = &target;
-            closestOffset = candidate;
-            best = distance;
+    // A clip or take can replace channels later, even if the playhead is
+    // currently before its first frame. Never silently change that motion.
+    auto checkMotion = [&](const Object& object) {
+        for (const auto& p : scene.sequence.placements)
+            if (!scene.sequence.materialClips.count(p.clip) && object.matchesSidecarName(p.node))
+                throw std::runtime_error("Remove the transform clip on " + object.name + " before applying transforms");
+        for (const auto& [name,take] : scene.sequence.takes)
+            if (take->tracks.count(object.bindingName()))
+                throw std::runtime_error("Take " + name + " uses the original transform of " + object.name);
+    };
+    checkMotion(node);
+    // Change the local coordinates of direct children once. This preserves
+    // the whole subtree, including sampled child poses.
+    for (auto& child : scene.objects) {
+        if (location && (child.tracking.lookAt == index || child.tracking.follow == index))
+            throw std::runtime_error("Clear tracking on " + child.name + " before moving its target's origin");
+        if (child.parent != index) continue;
+        checkMotion(child);
+        if (child.poses.empty()) child.poses.push_back(identityMatrix);
+        for (auto& pose : child.poses) {
+            pose = compose(baked,pose);
+            for (float v : pose)
+                if (!std::isfinite(v)) throw std::runtime_error("Child transform exceeds the numeric range");
         }
     }
-    if (!closest) return offset;
-    marker = closest->screen;
-    return closestOffset;
+
+    const auto inverse = inverseAffine(baked);
+    for (auto& batch : node.batches) {
+        for (auto& v : batch.vertices) {
+            MeshPoint position{}, normal{};
+            for (int i = 0; i < 3; ++i) {
+                position[i] = baked[12+i];
+                for (int j = 0; j < 3; ++j) {
+                    position[i] += baked[4*j+i] * v.position[j];
+                    // Normals use the inverse transpose under nonuniform scale.
+                    normal[i] += inverse[4*i+j] * v.normal[j];
+                }
+                if (!std::isfinite(position[i]) || !std::isfinite(normal[i]))
+                    throw std::runtime_error("Mesh transform exceeds the numeric range");
+            }
+            std::copy(position.begin(),position.end(),v.position);
+            setRenderNormal(v,normal);
+        }
+    }
+    node.poses.assign(1,retained);
+    return true;
 }
 
 void rotateAroundPivot(Matrix& pose, const Matrix& offset) {

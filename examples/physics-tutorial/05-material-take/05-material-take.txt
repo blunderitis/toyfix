@@ -3,7 +3,7 @@ Lesson 5. Record a material response
 1. Preview the response
 Find Observation_Window with Ctrl+F and Enter.
 Press O then C, open OceanResponse, and scrub local frames
-0 to 48. At 0 the water is clear. At 48 it is murky.
+1 to 49. At 1 the water is clear. At 49 it is murky.
 Esc returns to the movie. Leave the clip in the library.
 
 2. Let the gate drive
@@ -11,17 +11,17 @@ Go to the first movie frame. Press Shift+F5.
 Click the orange counterweight above RELEASE.
 Watch the water cloud over as the gate opens.
 The hinge angle chooses the local sample. Half open
-means frame 24, regardless of the movie playhead.
+means frame 25, regardless of the movie playhead.
 The waves still move when the gate holds still.
 
 3. Bake the result
-Once the canisters land, press Enter to bake.
-Shift+Enter places the highlighted take. Scrub it.
+Once the canisters land, press Enter to keep the take.
+Press Enter again for Place at playhead. Scrub the take.
 Open the take to inspect the recorded actor tracks
 and the Ocean and Caustic property sample rows.
 
 4. Change the next run
-Open OceanResponse again. On waterTint at frame 48,
+Open OceanResponse again. On waterTint at frame 49,
 press E and enter 0.50, 0.02, -0.08. Press Enter.
 Esc returns to the movie. Scrub your placed take.
 It keeps the water color you actually recorded.

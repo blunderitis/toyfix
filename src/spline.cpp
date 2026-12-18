@@ -1,4 +1,5 @@
 #include "spline.hpp"
+#include "rotation.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -130,12 +131,7 @@ SplineBake sampleSplineBake(const Scene &scene, int spline, int target, RenderRa
             up = unit(cross(z, unit(x)));
             P lz = unit(direction(inverse, z)), lx = unit(cross(direction(inverse, up), lz)),
               ly = cross(lz, lx);
-            float horizontal = std::hypot(lx[0], lx[1]);
-            key.rotate = {horizontal > 1.e-5f ? std::atan2(ly[2], lz[2]) : std::atan2(-lz[1], ly[1]),
-                          std::atan2(-lx[2], horizontal),
-                          horizontal > 1.e-5f ? std::atan2(lx[1], lx[0]) : 0.f};
-            for (auto& angle : key.rotate)
-                angle *= 57.2957795f;
+            key.rotate = rotationDegrees(lx, ly, lz);
             // Both Euler triples give the same orientation. Keep the one nearest the previous key.
             P alternate{key.rotate[0] + 180.f, 180.f - key.rotate[1], key.rotate[2] + 180.f};
             auto unwrap = [&](P& angles) {

@@ -165,36 +165,43 @@ bool frameSceneExtents(const Scene& scene, int frame, Navigation& nav,
     next.focus = ViewFocus{"", pivot, worldBounds.radius(pivot), true};
     next.x = next.y = 0;
 
-    // Project the evaluated vertices using the same camera as the viewport.
-    // A trial zoom fits when both screen spans fit inside the padded area.
+    // A physical pan moves close vertices farther on screen than distant
+    // ones. Intersect the pan ranges that keep every vertex inside the frame.
     constexpr float padding = .94f;
     const float usableHeight = 1.0f - static_cast<float>(bottomInset) / height;
+    const float centerY = 1.0f - usableHeight;
     const Camera base = navigationBase(scene, frame);
-    auto projectBounds = [&](float zoom, Bounds& bounds) {
+    struct Pan { float x, y; };
+    auto fit = [&](float zoom, Pan& pan) {
         next.zoom = zoom;
         const auto camera = applyNavigation(base, next, float(scene.width)/scene.height/aspect);
         const auto clip = compose(camera.projection, camera.view);
         const bool perspective = camera.projection[15] != 1;
         const float minimumW = perspective ? std::max(.000001f, next.focus->radius * .001f) : 0;
+        const float pivotW = perspective ? -transformPoint(camera.view,pivot)[2] : 1;
+        if (pivotW <= minimumW) return false;
+        Pan low{-Bounds::limit,-Bounds::limit}, high{Bounds::limit,Bounds::limit};
         for (const auto& point : points) {
             const float w = clip[3] * point[0] + clip[7] * point[1] + clip[11] * point[2] + clip[15];
             if (w <= minimumW) return false;
-            auto projected = transformPoint(clip, point);
-            bounds.add({projected[0] / w, projected[1] / w, 0});
-            if (bounds.high[0] - bounds.low[0] > 2 * padding ||
-                bounds.high[1] - bounds.low[1] > 2 * padding * usableHeight)
-                return false;
+            const auto projected = transformPoint(clip,point);
+            low.x = std::max(low.x, -padding*w - projected[0]);
+            high.x = std::min(high.x, padding*w - projected[0]);
+            low.y = std::max(low.y, (centerY - padding*usableHeight)*w - projected[1]);
+            high.y = std::min(high.y, (centerY + padding*usableHeight)*w - projected[1]);
+            if (low.x > high.x || low.y > high.y) return false;
         }
-        return bounds.valid();
+        pan = {(low.x + high.x) / (2*pivotW), (low.y + high.y) / (2*pivotW)};
+        return true;
     };
 
     float low = minPreviewZoom, high = maxPreviewZoom;
-    Bounds fitted;
-    if (!projectBounds(low, fitted)) return false;
+    Pan fitted;
+    if (!fit(low, fitted)) return false;
     for (int i = 0; i < 24; ++i) {
         const float zoom = std::sqrt(low * high);
-        Bounds trial;
-        if (projectBounds(zoom, trial)) {
+        Pan trial;
+        if (fit(zoom, trial)) {
             low = zoom;
             fitted = trial;
         } else {
@@ -202,8 +209,8 @@ bool frameSceneExtents(const Scene& scene, int frame, Navigation& nav,
         }
     }
     next.zoom = low;
-    next.x = -(fitted.low[0] + fitted.high[0]) * .5f;
-    next.y = (1.0f - usableHeight) - (fitted.low[1] + fitted.high[1]) * .5f;
+    next.x = fitted.x;
+    next.y = fitted.y;
     nav = std::move(next);
     return true;
 }
@@ -223,40 +230,46 @@ bool orbitView(const Scene& scene, int frame, float yaw, float pitch, Navigation
 namespace {
 Camera applyNavigation(Camera camera, const Navigation& nav, float aspectRatio) {
     for (int col = 0; col < 4; ++col) camera.projection[4 * col] *= aspectRatio;
-    float scale = nav.zoom;
-    if (nav.focus) {
-        const auto& focus = *nav.focus;
-        const auto& pivot = focus.point;
-        if (nav.viewOrientation) camera.view = *nav.viewOrientation;
-        const auto eyePivot = transformPoint(camera.view, pivot);
-        Point target = eyePivot;
-        if (focus.framed) {
-            auto& projection = camera.projection;
-            const bool ortho = projection[15] == 1;
-            const float narrow = std::max(std::abs(projection[0]), std::abs(projection[5]));
-            const float distance = ortho ? 4 * focus.radius :
-                1.15f * focus.radius * std::hypot(1.0f, narrow) / nav.zoom;
-            target = {0, 0, -distance};
-            if (ortho) {
-                projection[12] = projection[13] = 0;
-                scale = 0.85f * nav.zoom / (focus.radius * narrow);
-            } else {
-                projection[8] = projection[9] = 0;
-                scale = 1;
-            }
+    auto& projection = camera.projection;
+    const bool ortho = projection[15] == 1;
+    const bool framed = nav.focus && nav.focus->framed;
+    if (nav.focus && nav.viewOrientation) camera.view = *nav.viewOrientation;
+    const Point pivot = nav.focus ? nav.focus->point : Point{};
+    auto target = transformPoint(camera.view,pivot);
+    const float narrow = std::max(std::abs(projection[0]),std::abs(projection[5]));
+    if (ortho) {
+        // Orthographic object size is independent of camera distance.
+        float scale = nav.zoom;
+        if (framed) {
+            target = {0, 0, -4 * nav.focus->radius};
+            projection[12] = projection[13] = 0;
+            scale *= 0.85f / (nav.focus->radius * narrow);
         }
+        auto framing = translation({nav.x,nav.y,0});
+        framing[0] = framing[5] = scale;
+        projection = compose(framing,projection);
+    } else {
+        // Dolly along the optical axis. Pan is in normalized screen units
+        // at the pivot depth, including any correction for a shifted lens.
+        if (framed)
+            target = {0, 0, -1.15f * nav.focus->radius * std::hypot(1.0f,narrow)};
+        const float distance = target[2] < 0 ? -target[2] : 1.0f;
+        const float depth = distance / nav.zoom;
+        target[2] = target[2] < 0 ? -depth : target[2] + (distance - depth);
+        target[0] += (nav.x + (framed ? projection[8] : 0)) * depth / projection[0];
+        target[1] += (nav.y + (framed ? projection[9] : 0)) * depth / projection[5];
+    }
+    if (nav.focus) {
         // Turntable yaw uses world up. Pitch uses the right axis of the yawed view.
-        // Rotate around the focus in world space, then return it to its screen position.
         const auto center = translation({-pivot[0], -pivot[1], -pivot[2]});
         auto orientation = camera.view;
         orientation[12] = orientation[13] = orientation[14] = 0;
         const auto yawed = compose(orientation, axisRotation(1, nav.yaw));
         const auto tilted = compose(axisRotation(0, nav.pitch), yawed);
         camera.view = compose(translation(target), compose(tilted, center));
+    } else {
+        std::copy(target.begin(),target.end(),camera.view.begin()+12);
     }
-    Matrix framing = translation({nav.x, nav.y, 0});
-    framing[0] = framing[5] = scale;
-    camera.projection = compose(framing, camera.projection);
     return camera;
 }
 
@@ -275,16 +288,11 @@ void applyCameraNavigation(Scene& scene, int frame, int index, const Navigation&
     const Camera base{inverseAffine(world[index]), node.projectionAt(frame)};
     const float ratio = aspect > 0 ? float(scene.width)/scene.height/aspect : 1;
     auto result = applyNavigation(base, nav, ratio);
-    if ((nav.x || nav.y) && nav.zoom == 1 && !nav.yaw && !nav.pitch &&
+    const bool ortho = base.projection[15] == 1;
+    if (ortho && (nav.x || nav.y) && nav.zoom == 1 && !nav.yaw && !nav.pitch &&
         !nav.viewOrientation && !(nav.focus && nav.focus->framed)) {
-        // Truck along the camera plane. At the orbit pivot a pixel of drag
-        // moves the subject by one pixel, also for orthographic cameras.
-        Navigation pivot = nav;
-        if (!pivot.focus) focusView(scene, frame, -1, false, pivot);
-        const float depth = pivot.focus ? std::abs(transformPoint(base.view, pivot.focus->point)[2]) : 1;
-        const float w = base.projection[15] == 1 ? 1 : std::max(depth, .01f);
-        const Point pan{nav.x * w / (ratio * base.projection[0]), nav.y * w / base.projection[5], 0};
-        result.view = compose(translation(pan), base.view);
+        const Point pan{nav.x / (ratio * base.projection[0]), nav.y / base.projection[5], 0};
+        result.view = compose(translation(pan),base.view);
     }
     if (result.view != base.view) {
         const auto parent = node.parent < 0 ? identityMatrix : world[node.parent];
@@ -293,7 +301,7 @@ void applyCameraNavigation(Scene& scene, int frame, int index, const Navigation&
         if (node.poses.empty()) node.poses.push_back(identityMatrix);
         for (auto& pose : node.poses) pose = compose(delta, pose);
     }
-    if (nav.zoom == 1 && !(nav.focus && nav.focus->framed)) return;
+    if (!ortho || (nav.zoom == 1 && !(nav.focus && nav.focus->framed))) return;
     for (auto& projection : node.cameraProjections) {
         auto lens = applyNavigation({base.view, projection}, nav, ratio).projection;
         for (int col = 0; col < 4; ++col) lens[col*4] /= ratio;

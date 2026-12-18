@@ -1,4 +1,5 @@
 #include "project_script.hpp"
+#include "timeline.hpp"
 #include <iterator>
 #include <bitgui/numeric_hud_menu.hpp>
 
@@ -27,9 +28,8 @@ std::string InteractiveSpec::describeMaterialDriver(const Scene& scene, const st
         const auto& clip = entry->second.clip;
         text += "Hinge: " + scene.objects.at(binding.hinge).name + "\n";
         text += clip.empty() ? "Movie frames\n" : "Material clip: " + clip + "\n";
-        // Clip frames are local and zero-based. Legacy drivers use absolute movie frames.
         for (size_t i = 0; i < binding.angles.size(); ++i) {
-            const int frame = binding.frames[i] + (clip.empty() ? scene.start : 0);
+            const int frame = binding.frames[i] + (clip.empty() ? scene.start : firstLocalFrame);
             text += "  " + bitgui::formatHudNumber(binding.angles[i]) + " deg -> " +
                     (clip.empty() ? "movie frame " : "clip frame ") + std::to_string(frame) + "\n";
         }

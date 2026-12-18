@@ -17,7 +17,7 @@ Press P to resume.
 
 To make a movie, return to frame 1 in Edit mode. Press
 Shift+F5 and admit the parcel promptly. Press Enter after
-delivery. Press Shift+Enter to place the highlighted take at the movie playhead. Scrub to see the recorded barrier and parcel
+delivery. Press Enter again to choose Place at playhead. Scrub to see the recorded barrier and parcel
 together. Shift+F12 exports the chosen render range.
 
 Select the baked take. Press Shift+Right to move both performances one frame later. Press Enter to inspect the take, then Esc to return. Camera cuts keep their original frames.

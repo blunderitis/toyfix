@@ -109,12 +109,18 @@ std::vector<BodyEditor::Row> BodyEditor::rows() const {
             if (draft.shape != Shape::plane)
                 row(draft.extraBox ? "Extra box" : "Add extra box");
             row("Properties");
-            if (draft.body == "dynamic" || draft.body == "switchable")
-                row("Push");
+            if (draft.body == "dynamic" || draft.body == "switchable") {
+                const bool zero = draft.push.value_or(V{}) == V{};
+                r.push_back({zero ? "Push   0" : "Push", {}, false, true});
+            }
             if (draft.body == "dynamic") row("Starting motion");
             if (draft.supportsSensor()) r.push_back({draft.isSensor() ? "Sensor   On" : "Sensor   Off", {}, true});
             if (draft.body == "dynamic") row(supportsLocks ? "Axis locks" : "Axis locks (Bullet3)");
         }
+        break;
+    case Page::scaleFix:
+        row(retryDetach ? "Detach + Apply Scale" : "Apply Scale + Retry");
+        row("Back");
         break;
     case Page::detach:
         row(std::string("Clear parent + ") + bodies[pendingBody]);
@@ -189,8 +195,12 @@ BodyEditor::Action BodyEditor::activate() {
         pad.emplace(value(*r.field));
         error.clear();
     } else if (r.label == "Back")
-        show(page == Page::detach ? Page::body : Page::main);
-    else if (page == Page::body || page == Page::detach) {
+        show(page == Page::detach || page == Page::scaleFix ? Page::body : Page::main);
+    else if (page == Page::scaleFix) {
+        draft = retryBody;
+        show(Page::main);
+        return Action::applyScale;
+    } else if (page == Page::body || page == Page::detach) {
         const bool detach = page == Page::detach;
         const std::string type = bodies[detach ? pendingBody : cursor];
         if (parented && !detach && type != "static" && type != "none") {
@@ -238,7 +248,7 @@ BodyEditor::Action BodyEditor::activate() {
             draft.sensorOverride = !draft.isSensor();
         else if (r.label == "Starting motion")
             show(Page::motion);
-        else if (r.label == "Push")
+        else if (r.editPush)
             show(Page::push);
         else if (supportsLocks)
             show(Page::locks);
@@ -317,7 +327,7 @@ BodyEditor::Action BodyEditor::key(SDL_Keycode k) {
     if (k == SDLK_ESCAPE) {
         if (page == Page::main)
             return Action::close;
-        show(page == Page::detach ? Page::body : Page::main);
+        show(page == Page::detach || page == Page::scaleFix ? Page::body : Page::main);
     }
     auto n = rows().size();
     if (k == SDLK_UP)
@@ -350,15 +360,6 @@ void BodyEditor::layout(int w, int h, const Matrix &pose, const Camera &cam) {
     if (!dragPush)
         pushDepth = pushClip[15] + pushClip[3] * push[0] + pushClip[7] * push[1] + pushClip[11] * push[2];
     view = {0, 0, w, h};
-    auto origin = projectMeshPoint({}, clip, view);
-    int pw = std::min(184, w);
-    const int panelRows = 10; // Title plus the longest dynamic body menu.
-    rowHeight = std::clamp((h - 24) / panelRows, 1, 36);
-    int x = origin ? int(origin->x) + (origin->x + 80 + pw < w ? 80 : -80 - pw) : 6;
-    x = std::clamp(x, 0, std::max(0, w - pw));
-    int top = std::clamp(origin ? int(origin->y) + 3 * rowHeight : h - 4, std::min(h, panelRows * rowHeight), h);
-    panel = {std::max(0, x), top - rowHeight, pw, rowHeight};
-    keypad = {panel.x, panel.y - 5 * rowHeight, pw, 4 * rowHeight};
     handles = {};
     if (pad || (page != Page::size && page != Page::push && !editingBox())) return;
     const int count = page != Page::size || draft.shape == Shape::box ? 3 : draft.shape == Shape::sphere ? 1 : 2;
@@ -396,11 +397,37 @@ BodyEditor::Field BodyEditor::handleField(int axis) const {
     if (page == Page::extraOffset) first = Field::offsetX;
     return Field(int(first) + axis);
 }
+void BodyEditor::offerScaleFix(bool detach) {
+    retryBody = draft;
+    retryDetach = detach;
+    // Keep the unaccepted body out of live edits, including pointer motion.
+    draft = applied;
+    show(Page::scaleFix);
+    error = std::string("Colliders need unit scale. ") + (detach ? "Clear parent, apply" : "Apply") +
+            " scale to the mesh and fit the " + retryBody.body + " collider?";
+}
 void BodyEditor::revert() {
     draft = applied;
     show(Page::main);
 }
-void BodyEditor::draw(bitgui::Canvas &c) {
+bitgui::CalloutRow BodyEditor::layoutMenu(int bottom, bitgui::CalloutRow badge, int count) {
+    // Size rows for the longest page (dynamic body plus title). Only the
+    // visible rows affect placement so short pages stay near the toolbar.
+    constexpr int margin = 6, maxRows = 10, preferredWidth = 184, touchHeight = 32, maxHeight = 36;
+    const int floor = std::clamp(bottom + margin, margin, std::max(margin, view.height - margin - maxRows * touchHeight));
+    const bitgui::CalloutRow area{margin, floor, std::max(0, view.width - 2 * margin), std::max(0, view.height - margin - floor)};
+    auto source = menuSource.width > 0 ? menuSource : badge;
+    if (source.width <= 0) source = {0, view.height - margin, 0, 0};
+    const int available = std::clamp(area.height / maxRows, 1, maxHeight);
+    rowHeight = std::min(available, std::max(touchHeight, (source.y + source.height - floor) / maxRows));
+    constexpr int keypadRows = 4;
+    const int content = pad ? 1 + keypadRows : count;
+    const auto box = bitgui::placePopup(area, source, preferredWidth, (1 + content) * rowHeight);
+    panel = {box.x, box.y + box.height - rowHeight, box.width, rowHeight};
+    keypad = {panel.x, panel.y - (1 + keypadRows) * rowHeight, panel.width, keypadRows * rowHeight};
+    return box;
+}
+void BodyEditor::draw(bitgui::Canvas &c, int bottom, bitgui::CalloutRow badge) {
     outline.clear();
     auto segment = [&](V a, V b, Page target = Page::size) {
         auto p = projectMeshPoint(a, clip, view), q = projectMeshPoint(b, clip, view);
@@ -488,10 +515,11 @@ void BodyEditor::draw(bitgui::Canvas &c) {
             c.rect(int(p->x) - 5, int(p->y) - 5, 10, 10, orange);
             bitgui::drawBdfLine(c, std::string(1, "XYZ"[i]), int(p->x) + 7, view.width, int(p->y), orange);
         }
+    const auto r = rows();
+    const auto menu = layoutMenu(bottom, badge, int(r.size()));
     const auto close = closeBox();
     bitgui::HudControl({panel.x, panel.y, panel.width-close.width, panel.height}).button(c, "Physics | " + name);
     bitgui::HudControl(close).closeButton(c, "Close physics editor (X)");
-    auto r = rows();
     if (pad) {
         bitgui::HudControl(rowBox(0)).button(c, pad->value());
         pad->draw(c, keypad);
@@ -499,6 +527,8 @@ void BodyEditor::draw(bitgui::Canvas &c) {
         for (size_t i = 0; i < r.size(); ++i) {
             const auto bounds = rowBox(int(i));
             bitgui::HudControl(bounds).choice(c, r[i].label, i == cursor, r[i].label == "Back");
+            if (page == Page::scaleFix && i == 0)
+                c.tooltip(bounds.x,bounds.y,bounds.width,bounds.height,"Keep the mesh in place and reset scale to 1. Undo restores both edits.");
             if (r[i].label == "Add extra box" || r[i].label == "Extra box")
                 c.tooltip(bounds.x,bounds.y,bounds.width,bounds.height,"One body with a second box in local space");
             if (editingBox() && r[i].field)
@@ -510,17 +540,25 @@ void BodyEditor::draw(bitgui::Canvas &c) {
             if (page == Page::main && r[i].label.find("Axis locks") == 0)
                 c.tooltip(bounds.x,bounds.y,bounds.width,bounds.height,
                           supportsLocks ? "Restrict movement and rotation in world space" : "Requires the Bullet3 physics engine");
+            if (r[i].editPush)
+                c.tooltip(bounds.x,bounds.y,bounds.width,bounds.height,"Velocity added on tap. Set X, Y or Z to push the body.");
+            if (page == Page::push && r[i].field)
+                c.tooltip(bounds.x,bounds.y,bounds.width,bounds.height,
+                          draft.localPush ? "Tap velocity along the local axis (units/s)" : "Tap velocity along the world axis (units/s)");
             if (r[i].sensorToggle)
                 c.tooltip(bounds.x,bounds.y,bounds.width,bounds.height,"Detect overlaps and let bodies pass through");
             if (page == Page::motion && r[i].field)
                 c.tooltip(bounds.x,bounds.y,bounds.width,bounds.height,*r[i].field >= Field::spinX ?
                     "Initial rotation about a world axis (radians/s)" : "Initial world velocity (units/s)");
         }
-    if (!error.empty())
-        bitgui::drawCalloutColumn(c, {error}, view.width, view.height, 0, bitgui::CalloutAnchor::center,
-                                  view.width - 8);
+    const int floor = std::min(bottom, menu.y);
+    notice = bitgui::drawMenuNotice(c, {0, floor, view.width, view.height - floor}, menu, error);
 }
 BodyEditor::Action BodyEditor::pointer(int x, int y, bool down, bool up) {
+    if (!dragging() && notice.contains(x, y)) {
+        pressed = -1;
+        return Action::stay;
+    }
     bool overPanel = panel.contains(x, y) || (pad && keypad.contains(x, y));
     int hit = -1;
     auto count = rows().size();

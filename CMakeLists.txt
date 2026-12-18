@@ -58,6 +58,9 @@ target_sources(toyfix PRIVATE
     src/scene.cpp
     src/node_tracking.cpp
     src/project_collection.cpp
+    src/project_archive.cpp
+    src/project_recovery.cpp
+    third_party/miniz/miniz.c
     src/scene_files.cpp
     src/scene_stage.cpp
     src/shader_source.cpp
@@ -90,6 +93,7 @@ foreach(template IN ITEMS
         INPUT "${CMAKE_CURRENT_SOURCE_DIR}/examples/${template}")
 endforeach()
 configure_file(examples/textures/ragdoll-zombie.ppm templates/textures/ragdoll-zombie.ppm COPYONLY)
+configure_file(examples/textures/zombie-diffuse.ppm templates/textures/zombie-diffuse.ppm COPYONLY)
 configure_file(examples/textures/peeling-paint.ppm templates/textures/peeling-paint.ppm COPYONLY)
 configure_file(examples/textures/peeling-paint.ppm textures/peeling-paint.ppm COPYONLY)
 configure_file(examples/textures/zombie-diffuse.ppm textures/zombie-diffuse.ppm COPYONLY)

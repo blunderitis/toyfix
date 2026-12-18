@@ -314,18 +314,19 @@ bool InteractiveRun::releaseTarget(size_t target,int frame,bool playing){
     return false;
 }
 
-bool InteractiveRun::press(size_t mesh, int frame, bool playing) {
-    if (heldMesh) return false;
+InteractiveRun::PressResult InteractiveRun::press(size_t mesh, int frame, bool playing) {
+    if (heldMesh) return PressResult::normal;
     armed.erase(std::remove_if(armed.begin(),armed.end(),[&](const auto& cue){return cue.target==mesh;}),armed.end());
-    if(releaseTarget(mesh,frame,playing))return true;
+    if (releaseTarget(mesh, frame, playing)) return PressResult::ragdoll;
     const auto action = pressActions.find(mesh);
     const auto events = meshEvents.find(mesh);
-    if (action == pressActions.end() && !releaseActions.count(mesh) && events == meshEvents.end()) return false;
+    if (action == pressActions.end() && !releaseActions.count(mesh) && events == meshEvents.end())
+        return physics && physics->hasZeroTapImpulse(mesh) ? PressResult::zeroPush : PressResult::normal;
     heldMesh = mesh;
     if (events != meshEvents.end() && !events->second.press.empty())
         script->event(events->second.press, *this, frame);
     if (action != pressActions.end()) fire(action->second);
-    return false;
+    return PressResult::normal;
 }
 
 void InteractiveRun::release(int frame) {
@@ -508,7 +509,7 @@ int bakeRagdollMovie(Scene& movie, const Renderer& renderer, const fs::path& pat
             ++tick;
         }
         if (f == triggerFrame) {
-            if (!simulation.press(node, f, false)) throw std::runtime_error("Ragdoll failed to start");
+            if (simulation.press(node, f, false) != InteractiveRun::PressResult::ragdoll) throw std::runtime_error("Ragdoll failed to start");
             triggerWorld = scene.worldPoses(f)[node];
         }
         if (impact < 0 && simulation.detachedParts()) impact = scene.start + f;

@@ -26,6 +26,8 @@ class Renderer {
     Shaders gl;
     GlBuffer overlayVertices{gl};
     GlBuffer focusSphere{gl};
+    GLuint gridProgram;
+    void drawGrid(const Camera& camera) const;
     GLuint focusProgram;
     Shaders::Transform focusTransform;
     static constexpr int sphereRings = 8, sphereSides = 16;
@@ -61,6 +63,7 @@ public:
     explicit Renderer(Scene loaded);
     ~Renderer();
     GLuint prepareTexture(const fs::path& path);
+    void relocateTextures(const std::map<fs::path,fs::path>& paths);
     void prepareMesh(Object& object);
     void assign(Object& object, fs::path path) const;
     std::shared_ptr<ShaderEffect> loadEffect(const fs::path& path) const;

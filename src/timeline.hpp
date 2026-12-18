@@ -55,13 +55,20 @@ bool updateTimelineKeyDrag(KeyDrag& drag, int x, const TimelineScale& scale, int
                            const std::vector<std::string>& materialRows, int trackScroll,
                            const KeySelection& selectedKeys);
 
+// Only the editor numbers local frames from one. Files and MCP use offsets.
+inline constexpr int firstLocalFrame = 1;
+
 enum class StripSource { pose, material, placed, skin };
 struct TimelineStrip {
     StripSource source;
     int index;
     std::string name;
     int first, last;
+    int displayFrame(int movieOffset) const { return firstLocalFrame + (movieOffset - first); }
     std::string target;
     std::string label() const { return target.empty() ? name : name+" / "+target; }
 };
 std::vector<TimelineStrip> timelineStrips(const Scene& scene);
+std::vector<int> activeAnimationRows(const Scene& scene, const std::vector<TimelineStrip>& strips,
+                                     int selected, int frame);
+std::string animationLabel(const Scene& scene, const TimelineStrip& strip);

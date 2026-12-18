@@ -644,7 +644,7 @@ void InteractivePhysics::add(const Scene& scene, size_t node, int frame, bool dy
     const auto x = column(initial, 0), y = column(initial, 1), z = column(initial, 2);
     if (std::abs(q3Dot(x, x) - 1) > .001f || std::abs(q3Dot(y, y) - 1) > .001f ||
         std::abs(q3Dot(z, z) - 1) > .001f || std::abs(q3Dot(q3Cross(x, y), z) - 1) > .001f)
-        fail("colliders need a rigid transform without scale or shear");
+        throw NonRigidCollider(node, object.name);
 
     if (collider.ccdRadius && collider.shape == Shape::cylinder &&
         (x.x != 1 || x.y != 0 || x.z != 0 || y.x != 0 || y.y != 1 || y.z != 0 ||
@@ -760,6 +760,14 @@ void InteractivePhysics::advanceAims() {
             push(node, true);
         } else aim.elapsedMs += timestep * 1000;
     }
+}
+
+bool InteractivePhysics::hasZeroTapImpulse(size_t node) const {
+    // A switchable body can be released without an impulse. Only bodies
+    // authored as dynamic have a starting pose in authoredDynamicPoses.
+    const auto& binding = dynamicBodies[node];
+    return authoredDynamicPoses[node] && binding && binding->push == Vector{} &&
+           binding->spin == Vector{} && !aims.count(node);
 }
 
 void InteractivePhysics::push(size_t node, bool playing) {

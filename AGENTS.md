@@ -54,6 +54,9 @@ ambiguous control, revise or remove the earlier behavior and try the scene again
 
 ## Maintainability
 
+- When a warning or error has a safe fix, offer the action beside the
+  explanation. Confirm that it applies to the current scene, make any
+  side effects clear and keep the fix and retry together in undo history.
 - Comment the reason for a decision, the units at a boundary, or the behavior
   a future edit must preserve. Let clear names and straightforward code explain
   routine steps.

@@ -77,7 +77,8 @@ public:
     std::string inspectRules() const;
     bool animated() const;
     bool needsTick() const;
-    bool press(size_t mesh, int frame, bool playing);
+    enum class PressResult { normal, ragdoll, zeroPush };
+    PressResult press(size_t mesh, int frame, bool playing);
     size_t recordingCount = 0;
     bool recordingTake() const { return physics && physics->recording(); }
     bool takeIsFull() const { return physics && physics->takeIsFull(); }

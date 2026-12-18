@@ -7,7 +7,7 @@
 #include <utility>
 
 std::string previewState(const Scene& scene, const fs::path& path, int frame, bool playing,
-                         int selected, const Navigation& nav, bool groupSelected, bool dirty,
+                         int selected, const Navigation& nav, bool groupSelected, bool dirty, bool packed,
                          const InteractiveRun* run,
                          const std::vector<std::pair<int, bool>>& secondarySelection) {
     const auto* materialFrames = run ? &run->materialFrames : nullptr;
@@ -18,6 +18,7 @@ std::string previewState(const Scene& scene, const fs::path& path, int frame, bo
          << ",\"frame\":" << scene.start + frame << ",\"start_frame\":" << scene.start
          << ",\"end_frame\":" << scene.end << ",\"fps\":" << scene.fps
          << ",\"playing\":" << (playing ? "true" : "false")
+         << ",\"packed\":" << (packed ? "true" : "false")
          << ",\"dirty\":" << (dirty ? "true" : "false")
          << ",\"interactive\":" << (run ? "true" : "false")
          << ",\"recording\":" << (run && (run->recordingTake() || run->recordingRagdoll()) ? "true" : "false")
@@ -97,9 +98,16 @@ std::string previewState(const Scene& scene, const fs::path& path, int frame, bo
             json << ']';
         }
     }
-    json << ",\"strips\":[";
+    const auto strips = timelineStrips(scene);
+    json << ",\"animation_rows\":[";
     comma=false;
-    for(const auto& strip:timelineStrips(scene)) {
+    if (!run) for (int row : activeAnimationRows(scene,strips,selected,frame)) {
+        if (std::exchange(comma,true)) json << ',';
+        json << row;
+    }
+    json << "],\"strips\":[";
+    comma=false;
+    for(const auto& strip:strips) {
         if(std::exchange(comma,true)) json<<',';
         json<<"{\"name\":"<<jsonString(strip.name)<<",\"first\":"<<scene.start+strip.first
             <<",\"last\":"<<scene.start+strip.last;

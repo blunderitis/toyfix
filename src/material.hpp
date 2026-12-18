@@ -74,7 +74,8 @@ struct Material {
     bool imageSlot(const std::string& name) const;
     static Material phong();
     MaterialProperties sample(double frame) const;
-    MaterialProperties sampleForSceneFrame(int frame, std::optional<MaterialFrame> liveFrame = {}) const;
+    MaterialProperties sampleForSceneFrame(int frame, std::optional<MaterialFrame> liveFrame = {},
+                                           std::map<std::string,int>* sourceStarts = nullptr) const;
     int propertyComponents(const std::string& property) const;
     Material withShader(std::filesystem::path path, std::shared_ptr<ShaderEffect> effect) const;
     void setProperty(const std::string& name, MaterialValue value, std::optional<int> frame = {});

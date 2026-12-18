@@ -248,7 +248,12 @@ struct Scene {
     // Return the previous clip times for undo.
     decltype(clips) setFrameRate(double rate);
     void syncSequenceMaterials();
-    Matrix sequencePose(const Object& node, int frame) const;
+    // Winning placements in translation, rotation, scale order. Null means
+    // the underlying node supplies that channel.
+    using PoseSources = std::array<const ClipPlacement*,3>;
+    Matrix sequencePose(const Object& node, int frame, PoseSources* sources = nullptr) const;
+    const ClipPlacement* controllingTake(const Object& node, int frame, char mode) const;
+    int previewBaseNode = -1; // Read-only editor preview of one node without placements.
     void readSequence(std::istream& in);
     void writeSequence(std::ostream& out) const;
     ProjectSettings settings;

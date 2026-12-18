@@ -17,4 +17,4 @@ The emitted event runs the same handler as a physical crossing. The clip starts 
 
 Pause at the outlet to see reload and its remaining milliseconds in the HUD. F8 advances the countdown by one simulation step. In F10 try (after 'reload 3000) or, in YAML, after: [reload, 3000]. This replaces the pending countdown. To hold the parcel at the outlet indefinitely, enter (cancel-timer 'reload) or cancel-timer: reload. Schedule reload again to send the next parcel. F7 starts a fresh run.
 
-Select Barrier, press O then E, choose baseColor and press Enter. Type three comma-separated components, or press Tab for the color picker. Confirm and save with Ctrl+S. Reopen to see the new paint. The hand-written interaction file stays intact.
+Select Barrier, press O then E, choose baseColor and press Enter. Type three comma-separated components, or press C for the color picker. Confirm and save with Ctrl+S. Reopen to see the new paint. The hand-written interaction file stays intact.

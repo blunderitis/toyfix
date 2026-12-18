@@ -55,6 +55,14 @@ class NodeTrackingTest(unittest.TestCase):
                     self.assertAlmostEqual(position(shot, "Tracking_Camera")[0], position(shot, "Cart")[0])
                     check_aim(shot)
 
+                pose = app.call("get_transform", {"name": "Tracking_Camera"})
+                self.assertIn("Tracking", pose["read_only_reason"])
+                for actual, expected in zip(pose["position"], position(shot, "Tracking_Camera")):
+                    self.assertAlmostEqual(actual, expected, places=4)
+                with self.assertRaisesRegex(RuntimeError, "Tracking"):
+                    app.call("set_transform", {"name": "Tracking_Camera", "rotation": [0, 0, 0]})
+                check_aim(nodes("get_state"))
+
                 # Reject cycles through a child, with the original relationship intact.
                 with self.assertRaisesRegex(RuntimeError, "cycle"):
                     nodes("set_look_at", node="Tracking_Camera", target="Camera_Housing")

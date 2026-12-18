@@ -143,6 +143,55 @@ bool canMovePoseKeys(const Scene& scene, const KeySelection& selectedKeys, int o
     return true;
 }
 
+std::string animationLabel(const Scene& scene, const TimelineStrip& strip) {
+    if (strip.source == StripSource::placed)
+        return (scene.sequence.takes.count(strip.name) ? "Take: " : "Clip: ") + strip.name;
+    return (strip.source == StripSource::skin ? "Clip: " : "Track: ") + strip.name;
+}
+
+std::vector<int> activeAnimationRows(const Scene& scene, const std::vector<TimelineStrip>& strips,
+                                     int selected, int frame) {
+    if (selected < 0 || scene.previewClip || scene.previewBaseNode >= 0 || strips.empty()) return {};
+    const auto& node = scene.objects.at(selected);
+    Scene::PoseSources poses;
+    scene.sequencePose(node,frame,&poses);
+    // A strip can still hold the last sample, or control just one channel.
+    // Ask the evaluators which sources won instead of testing strip ranges.
+    std::map<std::string,int> properties;
+    if (!node.material.empty()) {
+        const auto& material = scene.materials.at(node.material);
+        if (!material.placedDrivers.empty() || !material.placedValues.empty())
+            material.sampleForSceneFrame(frame,{},&properties);
+    }
+    auto active = [&](const TimelineStrip& strip) {
+        if (frame < strip.first) return false;
+        if (strip.source == StripSource::skin) return strip.index == selected && frame <= strip.last;
+        if (strip.source == StripSource::pose)
+            return strip.index == selected && std::find(poses.begin(),poses.end(),nullptr) != poses.end();
+        if (strip.source == StripSource::material) return strip.name == node.material && properties.empty();
+        const auto& p = scene.sequence.placements.at(strip.index);
+        if (std::find(poses.begin(),poses.end(),&p) != poses.end()) return true;
+        if (properties.empty() || !p.node.empty()) return false;
+        const MaterialKeys* keys = nullptr;
+        if (auto clip = scene.sequence.materialClips.find(p.clip); clip != scene.sequence.materialClips.end()) {
+            if (clip->second.material == node.material) keys = &clip->second.keys;
+        } else {
+            const auto& drivers = scene.sequence.takes.at(p.clip)->drivers;
+            if (auto it = drivers.find(node.material); it != drivers.end())
+                keys = it->second.values.empty() ? &scene.materials.at(node.material).keys : &it->second.values;
+        }
+        if (keys) for (const auto& [name,start] : properties) {
+            if (start != p.start) continue;
+            for (const auto& entry : *keys) if (entry.second.count(name)) return true;
+        }
+        return false;
+    };
+    std::vector<int> rows;
+    for (int i=0; i<int(strips.size()); ++i)
+        if (active(strips[i])) rows.push_back(i);
+    return rows;
+}
+
 std::vector<TimelineStrip> timelineStrips(const Scene& scene) {
     std::vector<TimelineStrip> rows;
     for (size_t i=0;i<scene.sequence.placements.size();++i) {

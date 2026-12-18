@@ -104,7 +104,9 @@ void Scene::validateSequence(const fs::path& source) const {
             throw std::runtime_error("Material clips target their own material");
         const int duration = clipDuration(p);
         if (p.start < 0 || duration > end - start - p.start)
-            throw std::runtime_error("Clip exceeds the scene timeline: " + p.clip);
+            throw std::runtime_error(sequence.takes.count(p.clip)
+                ? "Take extends past the movie end. Place it earlier."
+                : "Clip exceeds the scene timeline: " + p.clip);
         RenderRange range{p.start, p.start + duration};
         if (auto clip = sequence.materialClips.find(p.clip); clip != sequence.materialClips.end()) {
             reserveValues(clip->second.material, clip->second.keys, range, p.clip);
@@ -122,16 +124,22 @@ void Scene::validateSequence(const fs::path& source) const {
     }
 }
 
-Matrix Scene::sequencePose(const Object &node, int frame) const {
+Matrix Scene::sequencePose(const Object &node, int frame, PoseSources* sources) const {
     Matrix result = node.localPose(frame);
+    if (sources) sources->fill(nullptr);
+    if (previewBaseNode >= 0 && &node == &objects.at(previewBaseNode)) return result;
     if (previewClip) {
         const auto& clip = *previewClip;
         if (sequence.materialClips.count(clip.clip)) return result;
         if (clip.node.empty()) {
             const auto& tracks = sequence.takes.at(clip.clip)->tracks;
             auto it = tracks.find(node.bindingName());
-            if (it != tracks.end()) return it->second[std::min<size_t>(frame, it->second.size()-1)];
+            if (it != tracks.end()) {
+                if (sources) sources->fill(&clip);
+                return it->second[std::min<size_t>(frame, it->second.size()-1)];
+            }
         } else if (node.matchesSidecarName(clip.node)) {
+            if (sources) sources->fill(&clip);
             const auto& source = clips.at(clip.clip);
             const auto& base = node.poses.empty() ? identityMatrix : node.poses[node.poses.size()==1 ? 0 : frame];
             return compose(base, animationMatrix(samplePoseClip(source,frame,fps)));
@@ -165,6 +173,7 @@ Matrix Scene::sequencePose(const Object &node, int frame) const {
         if ((channels & 1) && p.start >= latest[0]) {
             std::copy_n(pose.begin() + 12, 3, result.begin() + 12);
             latest[0] = p.start;
+            if (sources) (*sources)[0] = &p;
         }
         const bool rotate = (channels & 2) && p.start >= latest[1];
         const bool scale = (channels & 4) && p.start >= latest[2];
@@ -183,12 +192,24 @@ Matrix Scene::sequencePose(const Object &node, int frame) const {
                         dst[j] = basis[j] * (b / a);
             }
         }
-        if (rotate)
+        if (rotate) {
             latest[1] = p.start;
-        if (scale)
+            if (sources) (*sources)[1] = &p;
+        }
+        if (scale) {
             latest[2] = p.start;
+            if (sources) (*sources)[2] = &p;
+        }
     }
     return result;
+}
+
+const ClipPlacement* Scene::controllingTake(const Object& node, int frame, char mode) const {
+    if (sequence.takes.empty()) return nullptr;
+    PoseSources sources;
+    sequencePose(node,frame,&sources);
+    const auto* source = sources[mode == 'm' ? 0 : mode == 'r' ? 1 : 2];
+    return source && sequence.takes.count(source->clip) ? source : nullptr;
 }
 
 void Scene::writeSequence(std::ostream &out) const {

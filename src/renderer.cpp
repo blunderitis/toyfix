@@ -12,6 +12,68 @@
 #include <stdexcept>
 
 namespace {
+// Intersect the XZ plane with the whole view, without a distant edge or a
+// camera-dependent mesh. In homogeneous space both depth and XZW interpolate
+// linearly across the screen, including for orthographic views.
+constexpr char gridVertex[] = R"GLSL(#version 300 es
+precision highp float;
+uniform mat4 clipFromGrid;
+out vec3 plane;
+out float depth;
+void main() {
+    vec2 corner = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
+    gl_Position = vec4(corner,0,1);
+    mat4 unproject = inverse(clipFromGrid);
+    vec4 nearPoint = unproject * vec4(corner,-1,1);
+    vec4 span = 2.0 * unproject[2];
+    depth = abs(span.y) > 1e-10 ? -nearPoint.y / span.y : -1.0;
+    plane = (nearPoint + depth * span).xzw;
+}
+)GLSL";
+
+constexpr char gridFragment[] = R"GLSL(#version 300 es
+precision highp float;
+in vec3 plane;
+in float depth;
+uniform vec2 halfExtent;
+uniform float spacing;
+out vec4 pixel;
+
+float lines(vec2 p, vec2 footprint, float stepSize) {
+    vec2 distance = abs(fract(p / stepSize + 0.5) - 0.5) * stepSize / footprint;
+    return 1.0 - smoothstep(0.0,1.05,min(distance.x,distance.y));
+}
+float visibility(float unitsPerPixel, float stepSize) {
+    // Both families of lines must fade together as their spacing shrinks.
+    return 1.0 - smoothstep(0.08,0.22,unitsPerPixel / stepSize);
+}
+void main() {
+    vec2 p = plane.xy / max(plane.z,1e-8);
+    vec2 dx = dFdx(p), dy = dFdy(p);
+    vec2 footprint = max(abs(dx) + abs(dy),vec2(1e-7));
+    // Measure the whole pixel on the plane, independent of the grid's yaw.
+    float unitsPerPixel = sqrt(dot(dx,dx) + dot(dy,dy));
+    if (depth < 0.0 || depth >= 1.0 || plane.z <= 0.0) discard;
+    vec2 edge = (halfExtent - abs(p)) / footprint;
+    bool bounded = halfExtent.x > 0.0;
+    if (bounded && min(edge.x,edge.y) < -1.0) discard;
+    float fine = lines(p,footprint,spacing) * visibility(unitsPerPixel,spacing);
+    float alpha = max(0.22 * fine, 0.45 * lines(p,footprint,1.0));
+    vec3 color = vec3(0.42,0.50,0.60);
+    vec2 axis = abs(p) / footprint;
+    float strength = 1.0 - smoothstep(0.1,1.3,min(axis.x,axis.y));
+    color = mix(color,axis.x < axis.y ? vec3(0.29,0.53,0.89) : vec3(0.87,0.33,0.31),strength);
+    alpha = max(alpha,0.73 * strength) * visibility(unitsPerPixel,1.0);
+    if (bounded) {
+        float border = min(edge.x,edge.y);
+        alpha = max(alpha,0.86 * (1.0 - smoothstep(0.5,1.6,border))) * smoothstep(-1.0,0.1,border);
+    }
+    pixel = vec4(color,alpha);
+    // Let coplanar floors win the depth test, even with depth quantization.
+    gl_FragDepth = min(1.0,depth + 0.000002);
+}
+)GLSL";
+
 constexpr char phongSource[] = R"GLSL(#version 300 es
 precision highp float;
 precision highp int;
@@ -210,7 +272,8 @@ GLuint compilePhong(const Shaders& gl, int lights) {
 } // namespace
 
 Renderer::Renderer(Scene loaded)
-    : focusProgram(gl.program(focusSource)), focusTransform(gl, focusProgram),
+    : gridProgram(gl.linkProgram(gridVertex,gridFragment)),
+      focusProgram(gl.program(focusSource)), focusTransform(gl, focusProgram),
       flat(gl.program(flatSource, true)), flatTransform(gl, flat), flatColor(gl.uniform(flat, "drawColor")),
       supportedLights(sceneLightLimit()), phong(compilePhong(gl, supportedLights)), phongTransform(gl, phong),
       phongColor(gl.uniform(phong, "drawColor")),
@@ -268,12 +331,23 @@ Renderer::~Renderer() {
     gl.deleteProgram(phong);
     gl.deleteProgram(flat);
     gl.deleteProgram(focusProgram);
+    gl.deleteProgram(gridProgram);
 }
 
 GLuint Renderer::prepareTexture(const fs::path& path) {
     auto found = textures.find(path);
     if (found != textures.end()) return found->second;
     return textures.emplace(path,loadTexture(path)).first->second;
+}
+
+void Renderer::relocateTextures(const std::map<fs::path,fs::path>& paths) {
+    // Packing changes filenames, but the live scene still uses the same pixels.
+    for (const auto& [source,destination] : paths) {
+        auto texture = textures.extract(source);
+        if (texture.empty()) continue;
+        texture.key() = destination;
+        textures.insert(std::move(texture));
+    }
 }
 
 void Renderer::prepareMesh(Object& object) {
@@ -333,6 +407,23 @@ void Renderer::setLights(const std::vector<Matrix>& poses, const Matrix& view, i
         ++count;
     }
     gl.setInt(lightCount, count);
+}
+
+void Renderer::drawGrid(const Camera& camera) const {
+    const auto& grid = scene.settings.grid;
+    auto model = identityMatrix;
+    std::copy(grid.center.begin(),grid.center.end(),model.begin()+12);
+    const auto clip = compose(camera.projection,compose(camera.view,model));
+    gl.use(gridProgram);
+    gl.setMatrix(gl.uniform(gridProgram,"clipFromGrid"),1,GL_FALSE,clip.data());
+    gl.setVec2(gl.uniform(gridProgram,"halfExtent"),grid.layout().halfWidth,grid.layout().halfDepth);
+    gl.setFloat(gl.uniform(gridProgram,"spacing"),EditorGrid::spacing);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+    glDrawArrays(GL_TRIANGLES,0,3);
+    glDisable(GL_BLEND);
+    glDepthMask(GL_TRUE);
 }
 
 void Renderer::drawFocusSphere(const ViewFocus& focus, const Camera& camera, Viewport view) const {
@@ -755,6 +846,12 @@ void Renderer::draw(int frame, Viewport view, RenderPass pass, const Navigation&
     if (applyPostprocess && !picking && postprocess) {
         multisample.preparePostprocess();
         postprocess->applyPostprocess(frame, view.x, view.y, view.width, view.height);
+    }
+    if (pass == RenderPass::scene && previewBar > 0 && !runLocalOffsets && !exporting && scene.settings.grid.visible) {
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(view.x,view.y+previewBar,view.width,std::max(0,view.height-previewBar));
+        drawGrid(camera);
+        glDisable(GL_SCISSOR_TEST);
     }
     if (!picking && !meshOverlay && selected >= 0 && selected < static_cast<int>(scene.objects.size())) {
         gl.use(flat);

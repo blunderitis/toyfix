@@ -144,8 +144,8 @@ void mainImage(out vec4 c, vec2 p) { c = texture(iChannel0, p / iResolution.xy);
             ocean = inspect("Observation_Window")
             self.assertIn("Hinge: Floodgate", ocean)
             self.assertIn("Material clip: OceanResponse", ocean)
-            self.assertIn("-4 deg -> clip frame 0", ocean)
-            self.assertIn("-49 deg -> clip frame 48", ocean)
+            self.assertIn("-4 deg -> clip frame 1", ocean)
+            self.assertIn("-49 deg -> clip frame 49", ocean)
             self.assertIn("CausticResponse", inspect("Starboard_Refracted_Light"))
             self.assertNotIn("Hinge:", inspect("Service_Floor"))
 

@@ -9,6 +9,12 @@
 
 namespace fs = std::filesystem;
 
+void EditorGrid::select(std::string_view name) {
+    for (int i = 0; i < int(std::size(presets)); ++i)
+        if (name == presets[i].name) { preset = i; return; }
+    throw std::runtime_error("Expected grid preset origin, room or loft");
+}
+
 void ProjectSettings::read(std::istream& in, const fs::path& directory) {
     int version;
     if (!(in >> version) || version != 1) throw std::runtime_error("Unsupported project settings version");
@@ -17,7 +23,14 @@ void ProjectSettings::read(std::istream& in, const fs::path& directory) {
         std::istringstream row(line);
         std::string key;
         if (!(row >> key)) continue;
-        if (key == "vertex_snap") row >> vertexSnap;
+        if (key == "vertex_snap") row >> grid.vertices;
+        else if (key == "origin_snap") row >> grid.origins;
+        else if (key == "grid_snap") row >> grid.intersections;
+        else if (key == "grid") {
+            std::string name;
+            row >> name >> grid.visible >> grid.center[0] >> grid.center[1] >> grid.center[2];
+            grid.select(name);
+        }
         else if (key == "physics_speed") {
             double speed;
             if (!(row >> speed) || !(speed > 0 && speed <= 1)) throw std::runtime_error("Invalid physics_speed");
@@ -40,7 +53,10 @@ void ProjectSettings::read(std::istream& in, const fs::path& directory) {
 }
 
 void ProjectSettings::write(std::ostream& out, const fs::path& directory) const {
-    out << "SETTINGS 1\nvertex_snap " << vertexSnap << "\nmsaa_samples " << msaaSamples << '\n';
+    out << "SETTINGS 1\nvertex_snap " << grid.vertices << "\nmsaa_samples " << msaaSamples << '\n';
+    out << "grid " << grid.layout().name << ' ' << grid.visible;
+    for (float value : grid.center) out << ' ' << value;
+    out << "\norigin_snap " << grid.origins << "\ngrid_snap " << grid.intersections << '\n';
     if (physicsSpeed) out << "physics_speed " << *physicsSpeed << '\n';
     if (bounds) out << "window " << bounds->x << ' ' << bounds->y << ' ' << bounds->w << ' ' << bounds->h << '\n';
     auto asset = [&](const char* key,const fs::path& file) {

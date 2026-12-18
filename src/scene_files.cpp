@@ -6,8 +6,15 @@
 #include "app_control.hpp"
 #include "renderer.hpp"
 
+#include "file_lock.hpp"
+#define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
+#include "../third_party/miniz/miniz.h"
+
 #include <algorithm>
+#include <array>
+#include <set>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <stdexcept>
@@ -66,6 +73,135 @@ struct BundleFile {
     bool removeOnly = false;
 };
 
+fs::path pendingScene(const fs::path& path, const std::string& id) {
+    return fs::path(path) += "." + id + ".pending";
+}
+
+bool localScene(const fs::path& path) {
+#ifdef __ANDROID__
+    if (isAndroidDocument(path)) return false;
+#endif
+    return !path.empty();
+}
+
+bool companionSuffix(const std::string& suffix) {
+    if (suffix == ".inter") return true;
+    for (auto language : {ProjectLanguage::legacy,ProjectLanguage::yaml,ProjectLanguage::scheme})
+        for (auto kind : {"images","mat","shaders","animation"})
+            if (projectFile({},kind,language) == suffix) return true;
+    return false;
+}
+
+// Only roll back a companion if it still matches what this save wrote.
+// An external editor may have changed it before ToyFix reopened the scene.
+mz_ulong fileChecksum(const fs::path& path) {
+    std::ifstream input(path,std::ios::binary);
+    std::array<unsigned char,16384> buffer;
+    mz_ulong crc = MZ_CRC32_INIT;
+    while (input.read(reinterpret_cast<char*>(buffer.data()),buffer.size()) || input.gcount())
+        crc = mz_crc32(crc,buffer.data(),input.gcount());
+    if (!input.eof() || input.bad()) throw std::runtime_error("Cannot verify " + path.u8string());
+    return crc;
+}
+
+// A plain project spans several renames. The main scene is always installed
+// last, so its pending file distinguishes an interrupted save from a complete
+// save interrupted during cleanup. Never read arbitrary paths from the journal.
+class SaveJournal {
+    fs::path scene, marker, lockPath;
+    FileLock lock;
+
+    static fs::path lockFile(fs::path marker) {
+        marker += ".lock";
+        const auto status = fs::symlink_status(marker);
+        if (fs::exists(status) && (!fs::is_regular_file(status) || fs::file_size(marker) != 0))
+            throw std::runtime_error("Cannot use project lock file: " + marker.u8string());
+        return marker;
+    }
+public:
+    explicit SaveJournal(const fs::path& path)
+        : scene(path), marker(fs::path(path) += ".saving"),
+          lockPath(lockFile(marker)), lock(lockPath) {
+        if (!lock.acquired()) throw std::runtime_error("Cannot lock project for saving: " + scene.u8string());
+    }
+
+    ~SaveJournal() {
+        std::error_code ec;
+        fs::remove(lockPath,ec);
+    }
+
+    void begin(const std::string& id, const std::vector<BundleFile>& files) {
+        const auto temporary = fs::path(files.back().staged) += ".tmp";
+        std::ofstream out;
+        out.exceptions(std::ios::failbit | std::ios::badbit);
+        out.open(temporary);
+        out << "TOYFIX_SAVE 1 " << id << '\n';
+        for (const auto& file : files) {
+            if (file.destination == scene) continue;
+            const auto suffix = file.destination.u8string().substr(scene.u8string().size());
+            if (!companionSuffix(suffix)) throw std::runtime_error("Unexpected project file " + suffix);
+            out << suffix << ' ' << file.hadOriginal << ' ' << fileChecksum(file.staged) << '\n';
+        }
+        out.close();
+        fs::rename(temporary,marker);
+    }
+
+    void finish() {
+        std::error_code ec;
+        fs::remove(marker,ec);
+    }
+
+    void recover() {
+        auto status = fs::symlink_status(marker);
+        if (!fs::exists(status)) return;
+        const std::runtime_error invalid("Cannot recover interrupted save: " + marker.u8string());
+        if (!fs::is_regular_file(status)) throw invalid;
+        std::ifstream in(marker);
+        std::string magic, id, suffix;
+        int version;
+        if (!(in >> magic >> version >> id) || magic != "TOYFIX_SAVE" || version != 1 || !validWindowId(id))
+            throw invalid;
+        auto pending = pendingScene(scene,id);
+        const auto pendingStatus = fs::symlink_status(pending);
+        const bool rollback = fs::exists(pendingStatus);
+        if (rollback && !fs::is_regular_file(pendingStatus)) throw invalid;
+        std::vector<BundleFile> files;
+        std::set<std::string> seen;
+        while (in >> std::ws && in.peek() != EOF) {
+            bool existed;
+            mz_ulong checksum;
+            if (!(in >> suffix >> existed >> checksum) || !companionSuffix(suffix)) throw invalid;
+            if (!seen.insert(suffix).second) throw invalid;
+            auto staged = fs::path(pending) += suffix;
+            BundleFile file{fs::path(scene) += suffix,staged,fs::path(staged) += ".backup",existed};
+            // A second interruption can leave an already restored file with
+            // its backup consumed or its new contents moved back to staging.
+            file.installed = rollback && !fs::exists(staged) && (!existed || fs::exists(file.backup));
+            if (file.installed) {
+                if (existed && !fs::is_regular_file(fs::symlink_status(file.backup))) throw invalid;
+                if (!fs::is_regular_file(fs::symlink_status(file.destination)) || fileChecksum(file.destination) != checksum)
+                    throw std::runtime_error("Cannot recover automatically. File changed after save: " +
+                                             file.destination.u8string());
+            }
+            files.push_back(std::move(file));
+        }
+        if (in.bad() || files.empty()) throw invalid;
+        in.close();
+        for (const auto& file : files) {
+            if (!file.installed) continue;
+            if (file.hadOriginal) fs::rename(file.backup,file.destination);
+            else fs::rename(file.destination,file.staged);
+        }
+        fs::remove(marker);
+        for (const auto& file : files) {
+            fs::remove(file.staged);
+            fs::remove(file.backup);
+        }
+        fs::remove(pending);
+        fs::remove(fs::path(pending) += ".backup");
+    }
+};
+
 class BundleSave {
     std::vector<BundleFile> files;
 public:
@@ -86,7 +222,12 @@ public:
         }
     }
 
-    void publish() {
+    void publish(const std::function<void()>& commit = {}, const std::string& id = {}) {
+        std::optional<SaveJournal> journal;
+        if (!id.empty() && localScene(files.back().destination)) {
+            journal.emplace(files.back().destination);
+            journal->recover();
+        }
         // Back up every original before making the first replacement. The
         // staged paths are siblings so each replacement stays on one volume.
         for (auto& file : files) {
@@ -104,6 +245,8 @@ public:
                 throw std::runtime_error("Cannot replace non-file " + file.destination.u8string());
             fs::copy_file(file.destination, file.backup);
         }
+        const bool journaled = journal && files.size() > 1;
+        if (journaled) journal->begin(id,files);
         try {
             for (auto& file : files) {
 #ifdef __ANDROID__
@@ -119,7 +262,15 @@ public:
                 else fs::rename(file.staged, file.destination);
                 file.installed = true;
             }
+            if (commit) commit();
+            if (journaled) journal->finish();
         } catch (const std::exception& error) {
+            if (journaled) {
+                // Leave staging and backups intact if recovery itself fails.
+                files.clear();
+                journal->recover();
+                throw;
+            }
             std::string recovery;
             for (auto it = files.rbegin(); it != files.rend(); ++it) {
                 if (!it->installed) continue;
@@ -194,14 +345,46 @@ public:
 
 } // namespace
 
+void recoverSceneBundle(const fs::path& scene) {
+    if (localScene(scene) && fs::exists(fs::symlink_status(fs::path(scene) += ".saving")))
+        SaveJournal(scene).recover();
+}
+
+void publishArchive(const fs::path& staged, const fs::path& destination,
+                    const fs::path& stage, const fs::path& active) {
+    // Update the working files as part of the same transaction. If the
+    // document cannot be replaced, Interactive must see the previous script.
+    BundleSave bundle;
+    fs::create_directories(active / "assets");
+    for (const auto& file : fs::recursive_directory_iterator(stage)) {
+        if (!file.is_regular_file()) continue;
+        const auto target = active / file.path().lexically_relative(stage);
+        if (target.parent_path() != active && fs::exists(target)) continue;
+        bundle.add(target,file.path());
+    }
+#ifdef __ANDROID__
+    if (isAndroidDocument(destination)) {
+        // Providers may truncate before reporting failure. Use the same
+        // backup and recovery path as unpacked projects.
+        bundle.add(destination,staged);
+        bundle.publish();
+        return;
+    }
+#endif
+    const auto status = fs::symlink_status(destination);
+    if (fs::exists(status) && !fs::is_regular_file(status))
+        throw std::runtime_error("Cannot replace non-file " + destination.u8string());
+    bundle.publish([&]{ fs::rename(staged,destination); });
+}
+
 void saveSceneBundle(Scene& scene, const fs::path& path,
                      const Scene::AnimationTracks& tracks, bool writeAnimation, bool writeRecording,
                      const fs::path& copyFrom, const AssetCopy& copyShader) {
 #ifdef __ANDROID__
     if (isAndroidDocument(path)) fs::create_directories(path.parent_path());
 #endif
-    auto staged = path;
-    staged += "." + newWindowId() + ".pending";
+    const auto id = newWindowId();
+    auto staged = pendingScene(path,id);
     BundleSave bundle;
 #ifdef __ANDROID__
     ImportedTexturePaths textures;
@@ -254,7 +437,7 @@ void saveSceneBundle(Scene& scene, const fs::path& path,
     scene.save(staged);
     if (writeAssignments) saveAssignments(scene, assignmentsPath(staged,scene.language));
     if (writeAnimation) scene.saveAnimation(staged, tracks);
-    bundle.publish();
+    bundle.publish({},copyFrom.empty() ? id : std::string{});
 #ifdef __ANDROID__
     textures.commit();
 #endif

@@ -72,7 +72,8 @@ std::optional<MaterialFrame> materialFrameOverride(const MaterialFrames* frames,
     return std::nullopt;
 }
 
-MaterialProperties Material::sampleForSceneFrame(int frame, std::optional<MaterialFrame> liveFrame) const {
+MaterialProperties Material::sampleForSceneFrame(int frame, std::optional<MaterialFrame> liveFrame,
+                                                    std::map<std::string,int>* sourceStarts) const {
     if (liveFrame) {
         if (!liveFrame->keys) return sample(liveFrame->frame);
         auto result = sampleForSceneFrame(frame);
@@ -109,6 +110,7 @@ MaterialProperties Material::sampleForSceneFrame(int frame, std::optional<Materi
         if (start > frame) break;
         apply(start,sampleMaterialKeys(*curve,frame-start));
     }
+    if (sourceStarts) *sourceStarts = std::move(latest);
     return result;
 }
 

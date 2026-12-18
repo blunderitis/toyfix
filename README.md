@@ -16,6 +16,34 @@ ToyFix's original software is
 [MIT licensed](LICENSE). Third-party software, fonts, artwork, meshes and other
 assets retain their respective terms. See [third-party notices](THIRD_PARTY_NOTICES.md).
 
+## Project files
+
+New projects save as one portable `.toyfix` file. It's a standard ZIP containing
+`scene.toyfix`, its sidecars and the referenced assets. Send or rename the whole
+file. Open it directly in ToyFix or inspect it with a ZIP reader.
+
+- **Save** preserves the current format. Existing text projects stay unpacked.
+- **Project → Save As (ZIP)** packs the current edits, including textures, shaders,
+  notes and scripts, and switches to the saved file. Choose a new name to keep
+  the original. Edits to the original assets no longer affect the packed copy.
+- **Project → Collect unpacked** writes an editable folder and keeps the current
+  project open. Open the text scene in that folder to work with separate files.
+
+MCP exposes the same operations through `save_scene`, `save_scene_as` (new path
+only) and `collect_project`. Inspect `packed` in `get_state` to check the format.
+
+### Crash recovery
+
+After an unexpected exit, start ToyFix normally. **Recover** opens the last
+complete draft as an unsaved copy. Save it under a new name. **Later** keeps
+the draft for another launch. **Discard draft** removes just that draft.
+
+ToyFix keeps a private draft per window, separate from the project. It starts
+after two seconds of unsaved edits and checks for changes every 20 seconds.
+Save or discard the changes to retire the draft. The last few edits and a
+simulation recording you haven't kept yet can be lost. Windows launched with
+`--live-id` skip the startup prompt so automation can connect immediately.
+
 ## Build
 
 Check out [Plague Scheme](https://github.com/mandala-dev/plague-scheme) at revision `dbdc62139db9bd820a35db12488a037e7b0895c9` in the sibling directory `../plague-scheme`. CMake builds its embedding library with ToyFix.
@@ -54,11 +82,10 @@ outside the default discovery paths, pass `-DCMAKE_PREFIX_PATH=/path/to/install`
 
 The initial phone build targets 64-bit ARM, Android 8.0 (API 26) or newer,
 and OpenGL ES 3.0. It opens the bundled chair scene in landscape and keeps
-the bundled project in app-private storage. Use **Project → Open** for a standalone
-.toyfix document in Downloads. For a scene with sidecars or textures, use
-**Project → Open project folder** and select its containing folder. **Save**
-writes changes to the opened document. **Save As** lets you choose a project
-folder and filename. The editor retains its desktop
+the bundled project in app-private storage. Use **Project → Open** for a packed
+`.toyfix` in Downloads. For an unpacked scene with separate assets, use
+**Project → Open project folder** and select its containing folder. **Save As (ZIP)**
+opens the Android file picker for a single document. The editor retains its desktop
 keyboard shortcuts. Select is the default on every device. Click or tap a mesh to pick it.
 Tap the mode button beside Power once to switch between Pick and Orbit. Tap the focus brackets in either mode to frame the
 selection, just like **F**. Double-tap or double-click Focus to deselect everything. Zoom Extents beside Focus fits the whole scene and keeps the selection (Home). Tap the gamepad at the end of the toolbar to enter Interactive
@@ -171,6 +198,7 @@ Phong uses scene lights when present and a camera-relative fallback otherwise.
 
 - In Select mode, click a visible mesh to select it. Double-click the bottom Orbit button or press **Alt+1** to enter Select. The title bar shows the mesh and its shader.
 - Press **F1** or choose **Project → Help** to open the [online ToyFix guide](https://toyfix.org/guide/) in your browser. Internet access is required.
+- Press **Shift+F1** or choose **Project → Recent messages** to review the last 12 distinct warnings and tips for this open project. **Esc** returns to the editor. The list resets when you open another project.
 - Press **F2** to rename the selected node in the upper-left callout. **Enter**
   confirms and **Esc** cancels.
 - **Ctrl+Z** undoes scene edits and viewport changes. **Ctrl+Y** or **Ctrl+Shift+Z** redoes them.
@@ -217,7 +245,11 @@ Phong uses scene lights when present and a camera-relative fallback otherwise.
   **V**, then **R**, then **E** restores the imported camera view. These controls affect only
   the preview.
 - **Window → Show physics controls** (**F9**, then **B**) toggles physics editing controls and their shortcuts on this device. This includes the Recording menu, **F6** and **Shift+F5**. The gamepad and **F5** still start Interactive playback.
-- Select one mesh and open **Object > Material** (or press **O**, then **U**) to inspect its shader and material. **Make unique** gives that mesh its own copy before you edit a shared material.
+- Adding the first light replaces the default Phong light. If the scene gets dark, move the light closer or increase **Object > Light > Intensity**.
+- Select one node on the movie timeline and choose **Object > Transform** (**O**, then **X**) for absolute position, XYZ rotation in degrees and positive scale. Coordinates are relative to the parent, or in world space for a root. Scaled mesh size follows the draft scale. **Enter** or **OK** applies all nine values in one undo step. Driven poses show their current values and the reason they are read-only. **M/R/S** still move by a distance, rotate by an angle or multiply scale.
+- Select a static mesh and choose **Object > Apply Transform** (**Ctrl+A**) to bake scale, rotation, location or a combination into its vertices. The mesh stays in place. Applying location moves its pivot to the parent or world origin. When scale blocks a new collider, **Apply Scale + Retry** fits the collider in the same undo step.
+- After adding a primitive, click **Dimensions** or press **O**, then **D** to set its local size before editing vertices. Type a value and use **Tab**, **Shift+Tab** or **Next** to change fields. You can also type a tuple like `8, 0.3, 3`. **Enter** or **OK** applies all fields together. **Esc** cancels the edit.
+- Select one mesh and open **Object > Material** (or press **O**, then **U**) to inspect its shader and material. **Make unique** gives that mesh its own copy before you edit a shared material. **Create material** and **Make unique** open the property list immediately.
 - The main timeline drives camera cuts, node poses, material properties, and
   shader time. The arrangement shows one strip per placement. Select a strip with Up/Down or a click. Drag it or use Shift+Left/Right to move it. Enter or a double-click opens it in local time. Esc returns to the arrangement.
   **Ctrl+T** or the bottom-left power button hides and restores the bar, timeline stack and callouts. The power button stays accessible.
@@ -227,11 +259,11 @@ Phong uses scene lights when present and a camera-relative fallback otherwise.
   Look through a camera and press **C** to cut to it at the playhead, **Shift+C** to
   remove the cut, or **F12** to preview the movie camera and its timeline cuts. **<** and **>** cycle cameras and **V** toggles between the free viewport and the last camera viewed. The first toggle uses the first camera node. With no camera nodes, V stays in the viewport. While looking through a camera node, Shift+middle-drag pans the camera, middle-drag or Alt+left-drag orbits it, and the wheel or PgUp/PgDn zooms it. F and Home frame the selection or scene. These edits affect the saved shot and support undo. Video export follows the movie’s camera cuts. In the free viewport, **C** captures the framing as a scene camera and cuts to it. A multiple selection lists clips for all selected nodes, with each target beside its clip name.
   From any view, **O**, then **C** opens clips for the selection. Choose **New clip...**, type a
-  name, and press **Enter**. The clip opens at local frame zero. Scrub, pose
+  name, and press **Enter**. The clip opens at local frame 1. Scrub, pose
   with M/R/S, and press **K** to set keys. **Esc** returns to the movie.
   Double-click a library row or press **Enter** to inspect its source.
   Drag a row onto the movie ruler, or press **Shift+Enter** to place it at
-  the movie playhead. **F6** opens the recording set. Click rows or use Up/Down and Space to choose actors. Enter applies the set and Esc cancels. During a **Shift+F5** recording, **Enter** keeps the take in the library. Press **Shift+Enter** to place it at the movie playhead.
+  the movie playhead. **F6** opens the recording set. Click rows or use Up/Down and Space to choose actors. Enter applies the set and Esc cancels. During a **Shift+F5** recording, **Enter** keeps the take. Press **Enter** again to place it at the original movie playhead, or choose **Preview take** or **Keep in library**.
   Use the wheel over the ruler to zoom and middle-drag to pan. Drag either
   amber render marker to move it, or click it to type its frame. Drag a key or cut to retime it, or select it and press **Enter** for an exact frame.
   Drag the playhead to seek. Use its play button or **Space** to play or pause.
@@ -247,19 +279,34 @@ Press **O**, then **S**, to toggle smooth or flat shading on a selected mesh.
 
 ### Vertex editing
 
-Select a mesh and press **Tab**. Skinned meshes open in their bind pose. Return to Object mode to see the animation deform the edited shape. Click or tap vertices to add or
-remove them, or press **A** to select all. Use **M** and **S** with numeric
-entry or a left drag. In the upper-right HUD, tap Snap to toggle it or drag the AA slider to a supported sample count. **F9**, then **A**, chooses the MSAA level for preview and export
-(default 4×, saved in the scene file). **F9**, then **S**, toggles vertex snapping against
-other scene geometry. Press **Tab** again to return to object mode. Saved
+Select a mesh and press **Tab**. Skinned meshes open in their bind pose. Return to Object mode to see the animation deform the edited shape. Click or tap a vertex to select it alone. Turn on multiple selection (**Alt+3**) or hold
+**Shift** while clicking to add or remove individual vertices. Press **A** to select all. Use **M** and **S** with numeric
+entry or a left drag. In **Window**, drag the AA slider to a supported sample count.
+**F9**, then **A**, chooses the MSAA level for preview and export (default 4×, saved in the scene file).
+Press **Tab** again to return to object mode. Saved
 scenes and new Blender exports keep triangle and quad faces in ToyFix v3.
 Older scenes still load. Try `examples/quad-panel.toyfix`.
 
 Use **Tab** or the toolbar’s connected-points icon on a spline to edit its control points. Click or tap a point, or cycle with **[** and **]**. Move it with **M** or the move gizmo. **Tab** returns to the spline. The adjacent trash icon or **X** deletes the selected object or active spline point. Undo restores it.
 
+### Grid and snapping
+
+Open **Window → Grid & snap** or press **F9**, then **S**. The editor starts
+with an infinite XZ grid at the world origin. Click the preset name or press
+**P** to cycle through Origin, Room (6 × 4) and Loft (16 × 10). Grid lines are
+one unit apart with quarter-unit subdivisions. The grid stays out of exports.
+
+- **H** shows or hides the grid. **M** starts a grid drag in XZ. Release to
+  finish or press **Esc** to cancel. **E** edits the world center including
+  height. **R** resets the center to the world origin.
+- Toggle **V** for vertices, **O** for origins and **G** for grid intersections
+  in any combination. Hiding the grid pauses intersection snapping.
+- Press **Esc** to close the menu. Move an object or selected vertices with a
+  drag. The closest eligible target wins. Save to keep the settings per project.
+
 ### Editing physics
 
-Select a mesh and click or tap its **Physics** label, choose **Physics > Body settings**, or press **O**, then **B**. Choose **static** for a floor, **kinematic** for a platform that follows animation, or **dynamic** for a crate. New boxes fit the mesh around its local origin. Click the collider outline or choose **Dimensions** to resize it. **Properties** holds friction, bounce, and density. For a dynamic body, **Push** sets the velocity change when the object is activated in Interactive mode.
+Select a mesh and click or tap its **Physics** label, choose **Physics > Body settings**, or press **O**, then **B**. Choose **static** for a floor, **kinematic** for a platform that follows animation, or **dynamic** for a crate. New boxes fit the mesh around its local origin. Click the collider outline or choose **Dimensions** to resize it. **Properties** holds friction, bounce, and density. For a dynamic body, **Push** sets the velocity change when the object is activated in Interactive mode. If a tap does nothing, check **Physics > Push**. With **Push 0**, a tap adds no linear velocity. Try setting X to 1.5 and testing again.
 
 Select a skinned character and choose **Physics > Auto Ragdoll > Test drop** (**O**, **R**). The four-second preview uses a temporary floor. Scrub the sample slider or step with the arrow keys. Tap a joint or use **[** and **]** to select a bone. **B** switches between letting it bend and merging it into the parent body. **Enter** keeps the rig, **Shift+Enter** keeps the rig and places the displayed pose, and **Esc** discards the preview. Each scene supports one active character rig. Reimport older characters from their skinned source file to supply the bind skeleton.
 
@@ -280,6 +327,17 @@ For a domino scene, record the falling tiles as a **take** and key the camera
 move in a **clip**. Place both on the [movie timeline](https://toyfix.org/guide/#timeline)
 to play them together. Export the **video** to share the result.
 
+On the movie timeline, click the cyan source under the active node or press
+**O**, then **I** to inspect what drives it. The cyan time readout shows the
+local frame, starting at 1. Tap it or press **Esc** to return to the movie.
+MCP and project files use zero-based offsets, so local frame 1 has offset 0.
+If a take controls a transform, choose **Preview base pose** to see that node
+without the recorded motion. Tap anywhere or press **Esc** to return.
+
+When **View** and **Movie** differ, the two names in the upper left show
+your editing view and the camera scheduled at the playhead. Tap **Movie**
+or press **F12** to preview the cuts. **Esc** restores the editing view.
+
 ### Keyframe animation
 
 Save writes node and material keys to `scene.toyfix.animation.yaml`. Node
@@ -293,7 +351,7 @@ for editing and the sidecar format.
 New materials use built-in Phong. Each mesh can reference one shared material.
 Select a mesh and press **O**, then **M** to assign a project material. The
 stool project includes Ochre, Slate, and Scanlines. Its `studio-stool.toyfix.mat`
-shows how to reference reusable presets. Press **O**, then **C** on a mesh to create or open a shared material clip. Choose a property row, press **K** at a local frame, type its value and confirm with **Enter**. **E** edits an existing key. For RGB or RGBA values, click **[color picker]** or press **Tab** in the value editor. The picker opens in HSV. **M** switches to RGB. Store reusable colors in the project palette. **Shift+Enter** in the clip browser places the clip on the movie timeline. The startup workbench has a placed Phong color clip named **Patina**. MCP also creates point, directional, spot, and area
+shows how to reference reusable presets. Press **O**, then **C** on a mesh to create or open a shared material clip. Choose a property row, press **K** at a local frame, type its value and confirm with **Enter**. **E** edits an existing key. For RGB or RGBA values, click **Color picker** or press **C** in the value editor. The picker opens in HSV. **M** switches to RGB. Store reusable colors in the project palette. **Shift+Enter** in the clip browser places the clip on the movie timeline. The startup workbench has a placed Phong color clip named **Patina**. MCP also creates point, directional, spot, and area
 lights and captures the viewport into scene cameras. The exported video follows
 timeline cuts and uses the first camera node before the first cut. See the
 [guide](https://toyfix.org/guide/#stage) for the controls and [MCP tools](https://toyfix.org/guide/#codex).

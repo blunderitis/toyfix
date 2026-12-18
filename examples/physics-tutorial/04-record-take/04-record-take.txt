@@ -4,8 +4,8 @@ F4 or Esc closes these notes.
 
 Press Shift+F5 to enter Interactive mode with recording. Click the blue nudger.
 Let the crate get hit and return to its loop.
-Press Enter to bake both actors into a take. Press Shift+Enter
-to place the highlighted take at the movie playhead.
+Press Enter to keep both actors in one take. Press Enter again
+to choose Place at playhead.
 
 Scrub backward and forward through the impact.
 Press F12 to see the render camera.

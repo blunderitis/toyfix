@@ -12,7 +12,6 @@ import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
-import android.widget.EditText;
 import android.widget.Toast;
 import java.io.*;
 import java.util.*;
@@ -30,7 +29,6 @@ final class ProjectDocuments {
     private static final int SCENE = 0, SCENE_OR_FBX = 1, PROJECT_FOLDER = 2, SAVE_PROJECT = 3, SHADER = 4,
                              IMAGE = 5, FBX = 6, EXPORT_VIDEO = 7, POSTPROCESS = 8, NOTES = 9, COLLECT = 10;
     private int selection;
-    private String suggested;
     private static final class Access {
         final Uri tree, document;
         final String name;
@@ -52,14 +50,15 @@ final class ProjectDocuments {
         activity.runOnUiThread(new Runnable() {
             public void run() {
                 selection = mode;
-                suggested = suggestion;
                 final int request = mode == EXPORT_VIDEO ? VIDEO : mode == SAVE_PROJECT ? SAVE : (mode == PROJECT_FOLDER || mode == COLLECT) ? FOLDER : OPEN;
-                Intent i = new Intent(request == VIDEO ? Intent.ACTION_CREATE_DOCUMENT : request == OPEN ? Intent.ACTION_OPEN_DOCUMENT
+                Intent i = new Intent((request == VIDEO || request == SAVE) ? Intent.ACTION_CREATE_DOCUMENT : request == OPEN ? Intent.ACTION_OPEN_DOCUMENT
                                                       : Intent.ACTION_OPEN_DOCUMENT_TREE);
                 if (request == OPEN)
                     i.addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
-                if (request == VIDEO)
-                    i.addCategory(Intent.CATEGORY_OPENABLE).setType("video/mp4").putExtra(Intent.EXTRA_TITLE, suggestion);
+                if (request == VIDEO || request == SAVE)
+                    i.addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType(request == VIDEO ? "video/mp4" : "application/octet-stream")
+                        .putExtra(Intent.EXTRA_TITLE, suggestion);
                 i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
                 try {
                     activity.startActivityForResult(i, request);
@@ -129,6 +128,11 @@ final class ProjectDocuments {
             }
             if (request == VIDEO) {
                 chosen(null, uri, displayName(uri));
+            } else if (request == SAVE) {
+                String name = displayName(uri);
+                if (!name.toLowerCase(Locale.ROOT).endsWith(".toyfix"))
+                    throw new IOException("Use a .toyfix filename for the project");
+                chosen(null, uri, name);
             } else if (request == OPEN) {
                 String name = displayName(uri), lower = name.toLowerCase(Locale.ROOT);
                 boolean accepted;
@@ -188,56 +192,11 @@ final class ProjectDocuments {
                                   })
                         .show();
                 }
-            } else {
-                EditText input = new EditText(activity);
-                input.setSingleLine(true);
-                input.setText(suggested);
-                input.selectAll();
-                new AlertDialog.Builder(activity)
-                    .setTitle("Save project as")
-                    .setView(input)
-                    .setNegativeButton("Cancel", (d, w) -> ToyFixActivity.documentChosen(SAVE_PROJECT, null))
-                    .setOnCancelListener(d -> ToyFixActivity.documentChosen(SAVE_PROJECT, null))
-                    .setPositiveButton(
-                        "Save",
-                        (d, w) -> {
-                            String n = input.getText().toString().trim();
-                            if (!n.toLowerCase(Locale.ROOT).endsWith(".toyfix"))
-                                n += ".toyfix";
-                            try {
-                                if (!safeName(n) || n.equals(".toyfix"))
-                                    throw new IOException("Enter a project filename");
-                                final String name = n;
-                                if (resolveChild(uri, DocumentsContract.getTreeDocumentId(uri), name) !=
-                                    null) {
-                                    new AlertDialog.Builder(activity)
-                                        .setMessage("Replace " + name + "?")
-                                        .setPositiveButton("Replace", (a, b) -> finishSave(uri, name))
-                                        .setNegativeButton(
-                                            "Cancel",
-                                            (a, b) -> ToyFixActivity.documentChosen(SAVE_PROJECT, null))
-                                        .setOnCancelListener(
-                                            a -> ToyFixActivity.documentChosen(SAVE_PROJECT, null))
-                                        .show();
-                                } else
-                                    finishSave(uri, name);
-                            } catch (Exception e) {
-                                fail(e);
-                            }
-                        })
-                    .show();
             }
         } catch (Exception e) {
             fail(e);
         }
         return true;
-    }
-    private void finishSave(Uri tree, String name) {
-        try {
-            chosen(tree, null, name);
-        } catch (Exception e) {
-            fail(e);
-        }
     }
     private Uri resolveChild(Uri tree, String parent, String name) throws IOException {
         try (Cursor c = resolver.query(childList(tree, parent), INFO, null, null, null)) {
@@ -271,7 +230,7 @@ final class ProjectDocuments {
             if (parts.length == 2 && parts[1].equals(access.name))
                 return access.document;
             if (create)
-                throw new IOException("Use Save As and select a project folder for sidecars");
+                throw new IOException("Use Save As to create a packed .toyfix file");
             return null;
         }
         Uri doc = treeDoc(access.tree, DocumentsContract.getTreeDocumentId(access.tree));

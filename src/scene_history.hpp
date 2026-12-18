@@ -1,6 +1,8 @@
 #pragma once
 
-#include "scene.hpp"
+#include "scene_files.hpp"
+
+#include <utility>
 
 class SceneHistory {
     struct Resolution {
@@ -23,6 +25,7 @@ class SceneHistory {
         std::optional<Resolution> resolution;
         std::optional<double> frameRate;
         std::optional<int> duplicateSource;
+        std::optional<std::string> focusName;
     };
     void (*prepareResolution)(const Scene&, int, int);
     static constexpr size_t limit = 32;
@@ -37,6 +40,7 @@ class SceneHistory {
         if (entry.view) {
             std::swap(nav, *entry.view);
         } else {
+            if (entry.focusName && nav.focus) nav.focus->node.swap(*entry.focusName);
             if (entry.renamedNode >= 0) {
                 const auto& oldName = scene.objects[entry.renamedNode].name;
                 const auto& newName = entry.objects[entry.renamedNode].name;
@@ -96,6 +100,24 @@ public:
         revision = ++nextRevision;
     }
 
+    void recordDeletion(std::vector<Object> before, const std::set<int>& removed,
+                        RecordSet& recording, Navigation& nav) {
+        Entry entry{std::move(before), revision, {}};
+        for (int index : removed) {
+            const auto& node = entry.objects[index];
+            // The orbit pivot is fixed in world space. Only its name belongs
+            // to the deleted node, and anonymous pivots are valid too.
+            if (nav.focus && nav.focus->node == node.name)
+                entry.focusName = std::exchange(nav.focus->node, std::string{});
+            if (recording && recording->count(node.bindingName())) {
+                if (!entry.recordSet) entry.recordSet = recording;
+                recording->erase(node.bindingName());
+            }
+        }
+        push(std::move(entry));
+        revision = ++nextRevision;
+    }
+
     void recordDuplicate(const Scene& scene, int source) {
         Entry entry{{scene.objects.begin(), scene.objects.end()-1}, revision, {}};
         entry.duplicateSource = source;
@@ -144,6 +166,13 @@ public:
     }
     bool canUndo() const { return !undoStack.empty(); }
     bool canRedo() const { return !redoStack.empty(); }
+    size_t currentRevision() const { return revision; }
     bool dirty() const { return revision != savedRevision; }
+    void relocateAssets(const AssetRelocation& moved) {
+        for (auto* stack : {&undoStack,&redoStack})
+            for (auto& entry : *stack)
+                moved.apply(entry.objects,entry.materials ? &*entry.materials : nullptr,
+                            entry.images ? &*entry.images : nullptr);
+    }
     void markSaved() { savedRevision = revision; }
 };

@@ -41,13 +41,14 @@ TOOLS = {
         tool("attach_window", "Choose which already open ToyFix window this Codex session controls.",
              {"window_id": TEXT}),
         tool("collect_project", "Copy the current project and assets to a new subfolder in an existing directory. Returns the new scene path and keeps editing the original.", {"directory": TEXT}),
-        tool("save_scene", "Save unsaved edits to the open scene.", {}),
+        tool("save_scene", "Save edits in the current format, packed or unpacked.", {}),
+        tool("save_scene_as", "Save a portable ZIP-based .toyfix project under a new filename and continue editing it. Never overwrites an existing file.", {"path": TEXT}),
         tool("get_record_set", "Inspect the recording mode, eligible nodes and enabled targets.", read_only=True),
         tool("set_record_set", "Set automatic recording, or supply a custom list of eligible node names. Save explicitly to persist.",
              {"mode": {"type":"string","enum":["automatic","custom"]}, "nodes":{"type":"array","items":TEXT}}, optional=("nodes",)),
         tool("eval_project", "Submit one expression to the open project's live console.", {"source": TEXT}),
         tool("inspect_rules", "Inspect the paused run: last fired rule, integer state, and pending timers in milliseconds.", read_only=True),
-        tool("get_state", "Get the open scene, meshes, assigned shaders, selected mesh, frame and playback state.",
+        tool("get_state", "Inspect the scene, selection, playback, cameras and recent_messages (newest first). On the movie timeline, animation_rows lists indices in strips that drive the active node or its material.",
              read_only=True),
         tool("open_scene", "Open a .toyfix scene in the live ToyFix window. Starts the desktop app on first use.",
              {"path": TEXT}),
@@ -107,6 +108,22 @@ TOOLS = {
         tool("set_character_clip", "Place and trim an imported character clip. Scene frames are absolute; source samples are zero-based and inclusive.",
              {"name": TEXT, "clip": TEXT, "first_frame": FRAME, "last_frame": FRAME,
               "first_sample": FRAME, "last_sample": FRAME, "loop": {"type": "boolean"}}),
+        tool("get_grid", "Inspect editor grid and snapping. Width and depth zero mean infinite. Hidden grids suspend intersection snapping.", read_only=True),
+        tool("set_grid", "Change editor grid preset, world center, visibility or independent snap targets. Omitted values stay unchanged. Save explicitly.",
+             {"preset": {"type":"string","enum":["origin","room","loft"]}, "center": VECTOR3,
+              "visible": {"type":"boolean"}, "vertices": {"type":"boolean"},
+              "origins": {"type":"boolean"}, "intersections": {"type":"boolean"}},
+             optional=("preset","center","visible","vertices","origins","intersections")),
+        tool("get_transform", "Inspect parent-space position, XYZ rotation in degrees, scale, scaled local mesh size and any read-only reason at the movie playhead.",
+             {"name": TEXT}, read_only=True),
+        tool("transform_selection", "Transform two or more selected objects together. Scale by positive XYZ factors, rotate in XYZ degrees around their mean world origin, then translate by a world-space position offset. Returns scene state. Save explicitly.",
+             {"position": VECTOR3, "rotation": VECTOR3, "scale": VECTOR3},
+             optional=("position", "rotation", "scale")),
+        tool("apply_transform", "Bake a local transform into a static mesh without changing its world geometry. Location and all move the pivot to the parent or world origin. Returns the resulting transform. Save explicitly.",
+             {"name": TEXT, "part": {"type": "string", "enum": ["scale", "rotation", "rotation_scale", "location", "all"]}}),
+        tool("set_transform", "Set absolute parent-space position, XYZ rotation in degrees or positive scale on a static node. Omitted triples stay unchanged. Returns the resulting transform. Save explicitly.",
+             {"name": TEXT, "position": VECTOR3, "rotation": VECTOR3, "scale": VECTOR3},
+             optional=("position", "rotation", "scale")),
         tool("rotate_node", "Rotate a rigid node about its pivot along an X, Y or Z axis in parent space. Applies a rotation offset to every timeline sample and updates descendants live.",
              {"name": TEXT, "axis": {"type": "string", "enum": ["x", "y", "z"]},
               "degrees": {"type": "number"}}),
@@ -314,6 +331,8 @@ class ToyFix:
             return self.request(name)
         if name == "get_state":
             return self.request(name) if self.target() else {"running": False}
+        if name == "save_scene_as":
+            return self.request(name, str(local_path(args["path"], ".toyfix")))
         if name == "collect_project":
             folder = (ROOT / args["directory"]).resolve(strict=True)
             if not folder.is_dir() or not args["directory"]:
@@ -444,6 +463,27 @@ class ToyFix:
                       args["last_sample"], int(args["loop"]))
             return self.request(name, f'{quoted_token(args["name"])} {quoted_token(args["clip"])} '
                                       + " ".join(map(str, values)))
+        if name == "get_grid":
+            return self.request(name)
+        if name == "set_grid":
+            if not args:
+                raise ValueError("Specify at least one grid setting")
+            tokens = []
+            for key, value in args.items():
+                tokens.append(key)
+                if key == "center":
+                    tokens.extend(map(str, value))
+                else:
+                    tokens.append(str(int(value)) if isinstance(value, bool) else value)
+            return self.request(name, " ".join(tokens))
+        if name == "apply_transform":
+            return self.request(name, f'{quoted_token(args["name"])} {args["part"]}')
+        if name in {"get_transform", "set_transform", "transform_selection"}:
+            values = [] if name == "transform_selection" else [quoted_token(args["name"])]
+            for field in ("position", "rotation", "scale"):
+                if field in args:
+                    values.extend([field, *map(str, args[field])])
+            return self.request(name, " ".join(values))
         if name == "rotate_node":
             return self.request(name, f'{quoted_token(args["name"])} {args["axis"]} {args["degrees"]}')
         if name == "assign_shader":

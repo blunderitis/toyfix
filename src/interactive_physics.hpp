@@ -7,6 +7,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 
 class btDiscreteDynamicsWorld;
 
@@ -35,6 +36,12 @@ struct HingeMaterialDriver {
     double blend(double angle) const;
 };
 
+struct NonRigidCollider : std::runtime_error {
+    size_t node;
+    NonRigidCollider(size_t node, const std::string& name)
+        : std::runtime_error("Physics node " + name + ": colliders need a rigid transform without scale or shear"), node(node) {}
+};
+
 class InteractivePhysics {
 public:
     InteractivePhysics(PhysicsEngine engine, size_t nodes, double speed = 1.0);
@@ -43,6 +50,7 @@ public:
     btDiscreteDynamicsWorld* bulletWorld();
     void add(const Scene& scene, size_t node, int frame, bool dynamic, const PhysicsCollider& collider);
     void push(size_t node, bool playing);
+    bool hasZeroTapImpulse(size_t node) const;
     bool touching(size_t a,size_t b);
     void addLoop(const Scene& scene, size_t node, const AnimationClip& clip, int blendMs);
     void addContactHandoff(size_t source, size_t target);

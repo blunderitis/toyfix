@@ -1,6 +1,6 @@
 #include "scene_files.hpp"
 #include "app_control.hpp"
-#include "project_input.hpp"
+#include "image_data.hpp"
 #include "shader_source.hpp"
 
 #include <iomanip>
@@ -8,11 +8,30 @@
 #include <stdexcept>
 
 namespace {
+enum class Kind { file, image, shader, preset };
+
+template<class Map>
+void mapAssets(std::vector<Object>& objects, Materials* materials, ImageCatalog* images, Map map) {
+    if (images)
+        for (auto& [id,image] : *images) map(image,Kind::image);
+    for (auto& object : objects) {
+        map(object.shaderPath,Kind::shader);
+        for (auto& batch : object.batches) map(batch.texturePath,Kind::image);
+    }
+    if (materials) {
+        for (auto& [name,material] : *materials) {
+            map(material.presetPath,Kind::preset);
+            map(material.presetShader,Kind::shader);
+            map(material.shaderPath,Kind::shader);
+            material.absolutePresetPath = material.absoluteShaderPath = false;
+        }
+    }
+}
+
 // Allocate a single portable name per source, even when two different
 // directories contain e.g. diffuse.png or a shader is used by several looks.
 class Assets {
-    fs::path directory;
-    enum class Kind { file, shader, preset };
+    fs::path directory, existingAssets;
     std::map<std::pair<fs::path,Kind>,fs::path> targets;
 
     void copyPreset(const fs::path& source, const fs::path& destination) {
@@ -30,7 +49,7 @@ class Assets {
         writeProjectRecords(destination,output.str());
     }
 
-    fs::path copy(const fs::path& path, Kind kind = Kind::file) {
+    fs::path copy(const fs::path& path, Kind kind) {
         if (path.empty()) return {};
         const auto source = fs::absolute(path).lexically_normal();
         auto [entry, added] = targets.try_emplace(std::make_pair(source,kind));
@@ -39,33 +58,50 @@ class Assets {
             throw std::runtime_error("Missing project asset " + source.u8string());
         fs::create_directories(directory);
         auto& target = entry->second;
-        target = directory / fs::u8path(std::to_string(targets.size()) + "-" + source.filename().u8string());
+        // Preserve internal names across saves. Never recycle an asset that
+        // could still be referenced by an undo entry in this editor.
+        if (source.parent_path() == existingAssets) {
+            target = directory / source.filename();
+        } else {
+            auto id = targets.size();
+            do {
+                target = directory / fs::u8path(std::to_string(id++) + "-" + source.filename().u8string());
+            } while (fs::exists(target) || (!existingAssets.empty() && fs::exists(existingAssets / target.filename())));
+        }
         if (kind == Kind::preset) copyPreset(source,target);
         else if (kind == Kind::shader)
-            copyShaderSource(source,target,[&](const fs::path& image) { return copy(image); });
+            copyShaderSource(source,target,[&](const fs::path& image) { return copy(image,Kind::image); });
         else copyProjectFile(source,target);
+        if (kind == Kind::image) {
+            try { decodeImage(target); }
+            catch (const std::runtime_error&) {
+                throw std::runtime_error("Cannot decode project image: " + source.u8string());
+            }
+        }
         return target;
     }
 
 public:
-    explicit Assets(const fs::path& folder) : directory(folder / "assets") {}
+    explicit Assets(const fs::path& folder, const fs::path& existing = {})
+        : directory(folder / "assets"), existingAssets(existing) {}
 
-    void write(Scene& scene, const fs::path& source, const fs::path& output, bool writeRecording) {
+    AssetRelocation write(Scene& scene, const fs::path& source, const fs::path& output, bool writeRecording) {
+        AssetRelocation relocation;
+        auto map = [&](fs::path& path, Kind kind) {
+            if (path.empty()) return;
+            auto staged = copy(path,kind);
+            if (!existingAssets.empty()) {
+                auto cached = existingAssets / staged.filename();
+                if (cached != path) relocation.paths.emplace(path,std::move(cached));
+            }
+            path = std::move(staged);
+        };
+        map(scene.settings.projectText,Kind::file);
+        map(scene.settings.postprocessShader,Kind::shader);
+        mapAssets(scene.objects,&scene.materials,&scene.images,map);
         auto shader = [&](const fs::path& path) { return copy(path,Kind::shader); };
-        scene.settings.projectText = copy(scene.settings.projectText);
-        scene.settings.postprocessShader = shader(scene.settings.postprocessShader);
-        for (auto& [id,image] : scene.images) image = copy(image);
-        for (auto& object : scene.objects) {
-            object.shaderPath = shader(object.shaderPath);
-            for (auto& batch : object.batches) batch.texturePath = copy(batch.texturePath);
-        }
-        for (auto& [name,material] : scene.materials) {
-            material.presetPath = copy(material.presetPath,Kind::preset);
-            material.presetShader = shader(material.presetShader);
-            material.shaderPath = shader(material.shaderPath);
-            material.absolutePresetPath = material.absoluteShaderPath = false;
-        }
         saveSceneBundle(scene,output,scene.animationTracks(),true,writeRecording,source,shader);
+        return relocation;
     }
 };
 
@@ -81,6 +117,22 @@ struct StagingFolder {
 };
 }
 
+void AssetRelocation::apply(fs::path& path) const {
+    auto it = paths.find(path);
+    if (it != paths.end()) path = it->second;
+}
+
+void AssetRelocation::apply(std::vector<Object>& objects, Materials* materials, ImageCatalog* images) const {
+    mapAssets(objects,materials,images,[&](fs::path& path, Kind) { apply(path); });
+}
+
+AssetRelocation stageProject(Scene snapshot, const fs::path& source, const fs::path& output, bool writeRecording,
+                             const fs::path& existingAssets) {
+    auto moved = Assets(output.parent_path(),existingAssets).write(snapshot,source,output,writeRecording);
+    Scene::load(output);
+    return moved;
+}
+
 fs::path collectProject(Scene snapshot, const fs::path& source, const fs::path& parent,
                         const fs::path& name, bool writeRecording) {
     if (!fs::is_directory(parent)) throw std::runtime_error("Choose an existing folder");
@@ -91,8 +143,7 @@ fs::path collectProject(Scene snapshot, const fs::path& source, const fs::path& 
         destination = parent / fs::u8path(stem.u8string() + "-" + std::to_string(n));
     StagingFolder staging(parent);
     const auto output = staging.root / name;
-    Assets(staging.root).write(snapshot,source,output,writeRecording);
-    Scene::load(output);
+    stageProject(std::move(snapshot),source,output,writeRecording);
 #ifdef __ANDROID__
     // A document provider cannot atomically rename a local tree. Publish the
     // scene last so a reader cannot open it before its companions arrive.

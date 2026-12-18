@@ -117,13 +117,15 @@ void main() {
 #endif
 }
 )GLSL";
-        const GLuint fs = stage(GL_FRAGMENT_SHADER, fragment.c_str());
+        std::string source(vertex);
+        if (editorMarks) source.insert(source.find('\n') + 1, "#define TOYFIX_EDITOR_MARKS\n");
+        return linkProgram(source.c_str(),fragment.c_str());
+    }
+
+    GLuint linkProgram(const char* vertexSource, const char* fragmentSource) const {
+        const GLuint fs = stage(GL_FRAGMENT_SHADER, fragmentSource);
         GLuint vs;
-        try {
-            std::string source(vertex);
-            if (editorMarks) source.insert(source.find('\n') + 1, "#define TOYFIX_EDITOR_MARKS\n");
-            vs = stage(GL_VERTEX_SHADER, source.c_str());
-        }
+        try { vs = stage(GL_VERTEX_SHADER, vertexSource); }
         catch (...) { deleteShader(fs); throw; }
         const GLuint result = createProgram();
         attach(result, vs);
