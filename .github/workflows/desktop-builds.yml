@@ -16,7 +16,7 @@ jobs:
           path: toyfix
       - uses: actions/checkout@v4
         with:
-          repository: mandala-dev/plague-scheme
+          repository: blunderitis/plague-scheme
           ref: dbdc62139db9bd820a35db12488a037e7b0895c9
           path: plague-scheme
       - if: runner.os == 'Linux'

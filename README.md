@@ -11,7 +11,7 @@ See the [development roadmap](docs/roadmap.html) for the planned native scene cr
 
 ## Releases and license
 
-[Download ToyFix 0.8 for Linux or Windows](https://github.com/mandala-dev/toyfix/releases/tag/v0.8).
+[Download ToyFix 0.8 for Linux or Windows](https://github.com/blunderitis/toyfix/releases/tag/v0.8).
 ToyFix's original software is
 [MIT licensed](LICENSE). Third-party software, fonts, artwork, meshes and other
 assets retain their respective terms. See [third-party notices](THIRD_PARTY_NOTICES.md).
@@ -46,7 +46,7 @@ simulation recording you haven't kept yet can be lost. Windows launched with
 
 ## Build
 
-Check out [Plague Scheme](https://github.com/mandala-dev/plague-scheme) at revision `dbdc62139db9bd820a35db12488a037e7b0895c9` in the sibling directory `../plague-scheme`. CMake builds its embedding library with ToyFix.
+Check out [Plague Scheme](https://github.com/blunderitis/plague-scheme) at revision `dbdc62139db9bd820a35db12488a037e7b0895c9` in the sibling directory `../plague-scheme`. CMake builds its embedding library with ToyFix.
 
 Initialize the BitGUI submodule from the repository root before configuring:
 

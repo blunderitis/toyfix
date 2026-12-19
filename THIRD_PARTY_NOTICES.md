@@ -227,7 +227,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ## Plague Scheme
 
-The [embedding library](https://github.com/mandala-dev/plague-scheme/tree/dbdc62139db9bd820a35db12488a037e7b0895c9) declares the MIT license.
+The [embedding library](https://github.com/blunderitis/plague-scheme/tree/dbdc62139db9bd820a35db12488a037e7b0895c9) declares the MIT license.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
