@@ -21,10 +21,10 @@ try:
             raise RuntimeError("Bundled editor did not open")
         time.sleep(.2)
     app.call("attach_window", {"window_id": ident})
-    state = app.call("get_state", {})
+    state = app.call("add_primitive", {"kind": "Box", "dimensions": [1, 1, 1]})
     if not state["meshes"] or not app.call("capture_viewport", {})["png"].startswith("iVBOR"):
-        raise RuntimeError("Missing startup scene or viewport capture")
-    print("Bundled editor, startup scene and MCP viewport capture passed", flush=True)
+        raise RuntimeError("Missing box or viewport capture")
+    print("Bundled editor, box creation and MCP viewport capture passed", flush=True)
 finally:
     if process.poll() is None:
         process.terminate()

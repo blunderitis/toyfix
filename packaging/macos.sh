@@ -54,6 +54,7 @@ cat >"$contents/Info.plist" <<PLIST
 PLIST
 plutil -lint "$contents/Info.plist"
 for file in "$exe" "$frameworks"/*.dylib; do
+    lipo "$file" -verify_arch "$(uname -m)"
     otool -L "$file"
     if otool -L "$file" | grep -Eq '^[[:space:]]+/(opt|Users|usr/local|private)/'; then
         echo "Nonportable library dependency" >&2
