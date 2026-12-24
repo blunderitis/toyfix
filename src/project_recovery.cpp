@@ -39,9 +39,15 @@ struct ProjectRecovery::Slot {
     explicit Slot(fs::path draft) : file(std::move(draft)), lock(file.parent_path() / "session.lock") {}
     bool acquired() const { return lock.acquired(); }
 
-    void discard() const {
+    void discard() {
         std::error_code ec;
-        fs::remove_all(file.parent_path(),ec);
+        // Remove the recoverable document under lock. A second opener
+        // rechecks its existence after acquiring the session marker.
+        fs::remove(file, ec);
+        if (!ec) {
+            lock.release();
+            fs::remove_all(file.parent_path(), ec);
+        }
         if (ec) SDL_Log("Could not remove recovery draft: %s",ec.message().c_str());
     }
 };

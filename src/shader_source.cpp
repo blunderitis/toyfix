@@ -1,3 +1,4 @@
+#include "project_archive.hpp"
 #include "project_input.hpp"
 #include "shader_source.hpp"
 
@@ -47,7 +48,7 @@ ShaderChannel parseChannel(const fs::path& shader, std::string value, size_t& na
         channel.repeat = false;
         channel.filter = ShaderChannel::Filter::linear;
     } else if (lower(value) != "none") {
-        channel.image = shader.parent_path() / fs::u8path(value);
+        channel.image = projectAsset(shader.parent_path(), fs::u8path(value));
     }
     for (auto it = options.rbegin(); it != options.rend(); ++it) {
         const auto& [key, setting] = *it;

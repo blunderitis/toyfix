@@ -24,7 +24,9 @@ Batch primitiveGeometry(std::string_view kind, const std::array<float,3>& size) 
             const int j=(i+1)%3,k=(i+2)%3;
             n[i]=(b[j]-a[j])*(c[k]-a[k])-(b[k]-a[k])*(c[j]-a[j]);
         }
-        const float length=std::hypot(n[0],n[1],n[2]);
+        const float length = std::hypot(n[0], n[1], n[2]);
+        if (!(length > 0) || !std::isfinite(length))
+            throw std::runtime_error("Degenerate primitive face");
         batch.faceSizes.push_back(static_cast<unsigned char>(ids.size()));
         int corner=0;
         for (auto id : ids) {

@@ -64,7 +64,7 @@ std::string clipChoiceLabel(const Scene& scene, const ClipChoice& choice, bool m
 }
 
 SkinPlacement skinClipRange(const Scene& scene, const ClipChoice& choice) {
-    const auto& clip = scene.objects.at(choice.node).skin->clips.at(choice.skinIndex);
+    const auto& clip = checkedSkinClip(scene.objects.at(choice.node), choice.skinIndex);
     return {choice.skinIndex, 0, static_cast<int>(std::ceil((clip.samples-1)*scene.fps/clip.fps)),
             0, clip.samples-1, false};
 }

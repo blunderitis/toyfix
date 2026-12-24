@@ -47,6 +47,7 @@ struct BodySettings {
     bool isSensor() const { return sensorOverride.value_or(false); }
     bool supportsSensor() const { return body != "none" && body != "switchable" && shape != Shape::plane; }
     bool localPush = false;
+    bool supportsPush() const { return body == "dynamic" || body == "switchable"; }
     bool startsKinematic() const { return body == "kinematic" || body == "switchable"; }
     bool operator==(const BodySettings& other) const;
     void validate() const;

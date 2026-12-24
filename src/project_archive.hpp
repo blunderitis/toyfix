@@ -3,6 +3,11 @@
 #include <filesystem>
 #include <memory>
 
+// Resolve a serialized reference relative to the file containing it.
+// Only loose projects can share assets outside their project folder.
+std::filesystem::path projectAsset(const std::filesystem::path& directory,
+                                   const std::filesystem::path& reference);
+
 struct Scene;
 struct AssetRelocation;
 

@@ -22,9 +22,9 @@ void drawTimeline(const TimelineScale& scale, int width, int bar, int start,
 void drawKeyTracks(const Scene& scene, bitgui::Canvas& canvas, const std::vector<int>& tracks,
                    const std::vector<std::string>& materialRows, const KeySelection& selection, const std::optional<KeyDrag>& drag,
                    const std::optional<MaterialKeySelection>& materialSelection, int width, int bar, const TimelineScale& scale, int scroll, int active, bool poseMode) {
-    const int visible = (bar - timelineHeight) / keyTrackHeight;
-    for (int i = 0; i < visible; ++i) {
-        const auto row = static_cast<size_t>(scroll + i);
+    const TrackRows rows(bar, scroll, tracks.size() + materialRows.size());
+    for (int i = 0; i < rows.count; ++i) {
+        const auto row = static_cast<size_t>(rows.first + i);
         const bool materialRow = row >= tracks.size();
         const int node = materialRow ? -1 : tracks[row];
         const bool editing = !materialRow && poseMode && node == active;
@@ -95,7 +95,6 @@ bool updateTimelineKeyDrag(KeyDrag& drag, int x, const TimelineScale& scale, int
     drag.offset = std::clamp(scale.frameAt(targetX) - drag.frame, minimum, maximum);
     drag.snap.reset();
     int distance = playheadSnapPixels;
-    const int visible = (bar - timelineHeight) / keyTrackHeight;
     auto considerSnap = [&](int candidate) {
         if (!scale.visible(candidate)) return;
         const int offset = candidate - drag.frame;
@@ -105,8 +104,9 @@ bool updateTimelineKeyDrag(KeyDrag& drag, int x, const TimelineScale& scale, int
         drag.snap = candidate;
         distance = pixels;
     };
-    for (int i = 0; i < visible; ++i) {
-        const auto row = static_cast<size_t>(trackScroll + i);
+    const TrackRows rows(bar, trackScroll, tracks.size() + materialRows.size());
+    for (int i = 0; i < rows.count; ++i) {
+        const auto row = static_cast<size_t>(rows.first + i);
         if (row >= tracks.size()) {
             const auto& material = materialRows[row - tracks.size()];
             if (drag.kind == TimelineKeyKind::material && drag.material == material) continue;

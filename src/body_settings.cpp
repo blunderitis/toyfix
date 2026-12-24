@@ -31,6 +31,8 @@ void BodySettings::validate() const {
     for (const auto* motion : {&push, &velocity, &angularVelocity})
         if (*motion)
             for (float v : **motion) range(v, -100, 100);
+    if (push && !supportsPush())
+        throw std::runtime_error("Push needs a dynamic or switchable body");
     if (body != "dynamic" && (velocity || angularVelocity))
         throw std::runtime_error("Starting motion requires a dynamic body");
     if (body != "dynamic" && (linearFactor || angularFactor))

@@ -9,9 +9,21 @@
 #include <SDL3/SDL.h>
 #include <array>
 #include <cstring>
+#include <mutex>
+#include <set>
 #include <stdexcept>
 
 namespace {
+// Sidecar and shader readers can run later on a recovery worker. Keep the
+// boundary alive for as long as any owner still uses the extracted files.
+std::mutex rootsMutex;
+std::set<fs::path> packedRoots;
+
+bool inside(const fs::path& root, const fs::path& path) {
+    auto relative = path.lexically_relative(root);
+    return !relative.empty() && *relative.begin() != "..";
+}
+
 constexpr char entryPoint[] = "scene.toyfix";
 // Bound disk use before extracting any entries, including on mobile.
 constexpr mz_uint maxEntries = 65535;
@@ -37,7 +49,7 @@ fs::path memberPath(const std::string& name) {
     for (const auto& part : path) {
         if (part.empty()) continue; // trailing slash on a directory
         const auto text = part.u8string();
-        if (text.back() == '.' || text.back() == ' ' || text.find_first_of("<>\"|?*") != std::string::npos)
+        if (text == "." || text == ".." || text.back() == '.' || text.back() == ' ' || text.find_first_of("<>\"|?*") != std::string::npos)
             throw std::runtime_error("Invalid ToyFix archive path: " + name);
         auto stem = text.substr(0,text.find('.'));
         for (auto& ch : stem) ch = char(SDL_toupper(static_cast<unsigned char>(ch)));
@@ -95,8 +107,23 @@ void compressProject(const fs::path& folder, const fs::path& output) {
 }
 } // namespace
 
+fs::path projectAsset(const fs::path& directory, const fs::path& reference) {
+    if (reference.u8string().find('\0') != std::string::npos)
+        throw std::runtime_error("Invalid asset path");
+    const auto target = (directory / reference).lexically_normal();
+    std::lock_guard lock(rootsMutex);
+    if (packedRoots.empty() || directory.empty()) return target;
+    const auto base = fs::absolute(directory).lexically_normal();
+    for (const auto& root : packedRoots) {
+        if (inside(root, base) &&
+            (reference.has_root_path() || !inside(root, (base / reference).lexically_normal())))
+            throw std::runtime_error("Asset outside packed project: " + reference.u8string());
+    }
+    return target;
+}
+
 struct ProjectFiles::Workspace {
-    fs::path root;
+    fs::path root, assetRoot;
     Workspace() {
 #ifdef __ANDROID__
         const char* storage = SDL_GetAndroidCachePath();
@@ -107,11 +134,24 @@ struct ProjectFiles::Workspace {
 #endif
         root = parent / ("toyfix-" + newWindowId());
         if (!fs::create_directory(root)) throw std::runtime_error("Cannot create ToyFix working folder");
+        try {
 #ifndef _WIN32
-        fs::permissions(root,fs::perms::owner_all);
+            fs::permissions(root,fs::perms::owner_all);
 #endif
+            assetRoot = fs::absolute(root / "project").lexically_normal();
+            std::lock_guard lock(rootsMutex);
+            packedRoots.insert(assetRoot);
+        } catch (...) {
+            std::error_code ignored;
+            fs::remove_all(root, ignored);
+            throw;
+        }
     }
     ~Workspace() {
+        {
+            std::lock_guard lock(rootsMutex);
+            packedRoots.erase(assetRoot);
+        }
         std::error_code ignored;
         fs::remove_all(root,ignored);
     }

@@ -8,7 +8,22 @@
 #include <set>
 #include <stdexcept>
 
+namespace {
+const RecordedClip& checkedTake(const Sequence& sequence, const std::string& name) {
+    const auto& take = sequence.takes.at(name);
+    if (!take || take->tracks.empty() || take->tracks.begin()->second.empty())
+        throw std::runtime_error("Empty take: " + name);
+    return *take;
+}
+
+const Matrix& takeSample(const std::vector<Matrix>& samples, int frame) {
+    if (samples.empty() || frame < 0) throw std::runtime_error("Invalid take sample");
+    return samples[std::min(size_t(frame), samples.size() - 1)];
+}
+}
+
 AnimationKey samplePoseClip(const AnimationClip& clip,int frame,double fps) {
+    if (clip.keys.empty()) throw std::runtime_error("Empty pose clip");
     double ms=frame*1000./fps;
     // Clip key times use whole milliseconds. Recover keys authored on this movie frame exactly.
     auto nearest=std::lround(ms);
@@ -21,8 +36,9 @@ int Scene::clipDuration(const ClipPlacement &p) const {
     if (auto clip = sequence.materialClips.find(p.clip); clip != sequence.materialClips.end())
         return clip->second.duration();
     if (p.node.empty())
-        return static_cast<int>(sequence.takes.at(p.clip)->tracks.begin()->second.size()) - 1;
+        return static_cast<int>(checkedTake(sequence, p.clip).tracks.begin()->second.size()) - 1;
     const auto &keys = clips.at(p.clip).keys;
+    if (keys.empty()) throw std::runtime_error("Empty pose clip: " + p.clip);
     return static_cast<int>(std::ceil(std::max(0.0, keys.back().frame - .5) * fps / 1000.0));
 }
 
@@ -112,8 +128,11 @@ void Scene::validateSequence(const fs::path& source) const {
             reserveValues(clip->second.material, clip->second.keys, range, p.clip);
         } else if (p.node.empty()) {
             const auto &take = *sequence.takes.at(p.clip);
-            for (const auto &track : take.tracks)
+            for (const auto &track : take.tracks) {
+                if (track.second.size() != size_t(duration) + 1)
+                    throw std::runtime_error("Mismatched take track: " + track.first);
                 reserve(track.first, range, 7);
+            }
             for (const auto &[name, driver] : take.drivers) {
                 if ((driver.values.empty() ? driver.blends.size() : driver.values.size()) != static_cast<size_t>(duration + 1))
                     throw std::runtime_error("Material sample count differs from take length");
@@ -132,16 +151,16 @@ Matrix Scene::sequencePose(const Object &node, int frame, PoseSources* sources) 
         const auto& clip = *previewClip;
         if (sequence.materialClips.count(clip.clip)) return result;
         if (clip.node.empty()) {
-            const auto& tracks = sequence.takes.at(clip.clip)->tracks;
+            const auto& tracks = checkedTake(sequence, clip.clip).tracks;
             auto it = tracks.find(node.bindingName());
             if (it != tracks.end()) {
                 if (sources) sources->fill(&clip);
-                return it->second[std::min<size_t>(frame, it->second.size()-1)];
+                return takeSample(it->second, frame);
             }
         } else if (node.matchesSidecarName(clip.node)) {
             if (sources) sources->fill(&clip);
             const auto& source = clips.at(clip.clip);
-            const auto& base = node.poses.empty() ? identityMatrix : node.poses[node.poses.size()==1 ? 0 : frame];
+            const auto& base = node.basePose(frame);
             return compose(base, animationMatrix(samplePoseClip(source,frame,fps)));
         }
         return result;
@@ -151,18 +170,18 @@ Matrix Scene::sequencePose(const Object &node, int frame, PoseSources* sources) 
     const int prior =
         !node.animation.empty() && frame >= node.animation.front().frame ? node.animation.front().frame : -1;
     std::array<int, 3> latest{prior, prior, prior};
-    const auto base = node.poses.empty() ? identityMatrix : node.poses.at(node.poses.size() == 1 ? 0 : frame);
+    const auto base = node.basePose(frame);
     for (const auto &p : sequence.placements) {
         if (p.start > frame || sequence.materialClips.count(p.clip))
             continue;
         Matrix pose;
         unsigned channels = 7;
         if (p.node.empty()) {
-            const auto &tracks = sequence.takes.at(p.clip)->tracks;
+            const auto &tracks = checkedTake(sequence, p.clip).tracks;
             auto track = tracks.find(node.bindingName());
             if (track == tracks.end())
                 continue;
-            pose = track->second[std::min<size_t>(frame - p.start, track->second.size() - 1)];
+            pose = takeSample(track->second, frame - p.start);
         } else {
             if (!node.matchesSidecarName(p.node))
                 continue;

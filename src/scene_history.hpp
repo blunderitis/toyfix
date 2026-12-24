@@ -2,6 +2,7 @@
 
 #include "scene_files.hpp"
 
+#include <stdexcept>
 #include <utility>
 
 class SceneHistory {
@@ -40,11 +41,15 @@ class SceneHistory {
         if (entry.view) {
             std::swap(nav, *entry.view);
         } else {
+            if (entry.renamedNode >= 0 &&
+                (entry.objects.size() != scene.objects.size() || size_t(entry.renamedNode) >= entry.objects.size()))
+                throw std::runtime_error("Rename history does not match the scene");
             if (entry.focusName && nav.focus) nav.focus->node.swap(*entry.focusName);
             if (entry.renamedNode >= 0) {
                 const auto& oldName = scene.objects[entry.renamedNode].name;
                 const auto& newName = entry.objects[entry.renamedNode].name;
                 if (selection == oldName) selection = newName;
+                if (scene.inspectionCamera == oldName) scene.inspectionCamera = newName;
                 if (nav.focus && nav.focus->node == oldName) nav.focus->node = newName;
             }
             // Only transfer selection between source and copy. A user who
@@ -104,7 +109,7 @@ public:
                         RecordSet& recording, Navigation& nav) {
         Entry entry{std::move(before), revision, {}};
         for (int index : removed) {
-            const auto& node = entry.objects[index];
+            const auto& node = entry.objects.at(index);
             // The orbit pivot is fixed in world space. Only its name belongs
             // to the deleted node, and anonymous pivots are valid too.
             if (nav.focus && nav.focus->node == node.name)

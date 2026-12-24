@@ -1,3 +1,4 @@
+#include "project_archive.hpp"
 #include "project_input.hpp"
 #include "material_files.hpp"
 #include "project_language.hpp"
@@ -14,7 +15,7 @@ namespace fs = std::filesystem;
 
 namespace {
 fs::path resolve(const fs::path& file, const std::string& reference) {
-    return (fs::absolute(file).parent_path() / fs::u8path(reference)).lexically_normal();
+    return projectAsset(fs::absolute(file).parent_path(), fs::u8path(reference));
 }
 
 std::string reference(const fs::path& file, const fs::path& asset, bool keepAbsolute) {
@@ -24,16 +25,20 @@ std::string reference(const fs::path& file, const fs::path& asset, bool keepAbso
     return (relative.empty() ? asset : relative).generic_u8string();
 }
 
-// A preset contains the same shader and property lines as a project entry.
-void readFile(const fs::path& file, Materials* project, Material* current) {
-    std::istringstream input(readProjectRecords(file,project ? "TOYFIX_MATERIALS 1" : "TOYFIX_MATERIAL 1"));
+std::istringstream openRecords(const fs::path& file, const char* header) {
+    std::istringstream input(readProjectRecords(file, header));
     std::string line;
-    const std::string header = project ? "TOYFIX_MATERIALS 1" : "TOYFIX_MATERIAL 1";
-    if (!input) throw std::runtime_error("Cannot open " + file.u8string());
     std::getline(input, line);
     if (!line.empty() && line.back() == '\r') line.pop_back();
-    if (line != header)
-        throw std::runtime_error("Expected " + header + " in " + file.u8string());
+    if (!input || line != header)
+        throw std::runtime_error(std::string("Expected ") + header + " in " + file.u8string());
+    return input;
+}
+
+// A preset contains the same shader and property lines as a project entry.
+void readFile(const fs::path& file, Materials* project, Material* current) {
+    auto input = openRecords(file, project ? "TOYFIX_MATERIALS 1" : "TOYFIX_MATERIAL 1");
+    std::string line;
     size_t number = 1;
     while (std::getline(input, line)) {
         ++number;
@@ -81,12 +86,8 @@ void readFile(const fs::path& file, Materials* project, Material* current) {
 ImageCatalog loadProjectImages(const fs::path& file) {
     ImageCatalog images;
     if (!projectExists(file)) return images;
-    std::istringstream in(readProjectRecords(file,"TOYFIX_IMAGES 1"));
+    auto in = openRecords(file, "TOYFIX_IMAGES 1");
     std::string line;
-    std::getline(in,line);
-    if (!line.empty() && line.back()=='\r') line.pop_back();
-    if (!in || line != "TOYFIX_IMAGES 1")
-        throw std::runtime_error("Invalid image catalog: " + file.u8string());
     while (std::getline(in,line)) {
         std::istringstream row(line);
         int id;

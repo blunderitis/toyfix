@@ -63,7 +63,9 @@ public:
         int first, capacityEnd;
         std::vector<std::pair<size_t, std::vector<Matrix>>> tracks;
         std::map<std::string, RecordedMaterialDriver> materials;
-        int last() const { return first + static_cast<int>(tracks.front().second.size()) - 1; }
+        int last() const {
+            return tracks.empty() ? first - 1 : first + static_cast<int>(tracks.front().second.size()) - 1;
+        }
     };
     void startTake(const Scene& scene, int frame, const std::vector<Matrix>& offsets, const std::vector<size_t>& nodes,
                    const std::map<std::string, HingeMaterialDriver>& drivers);

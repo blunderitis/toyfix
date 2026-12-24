@@ -1,3 +1,4 @@
+#include "project_archive.hpp"
 #include "project_input.hpp"
 #include <algorithm>
 #include "interactive_scene.hpp"
@@ -227,7 +228,7 @@ InteractiveSpec InteractiveSpec::load(const fs::path& path, std::map<size_t, fs:
             // Explicit project paths can point to shader files written by older versions.
             if (!shader.has_filename()) fail();
             if (lookLines) lookLines->emplace(lineNumber, shader);
-            list.emplace_back(key, path.parent_path() / shader);
+            list.emplace_back(key, projectAsset(path.parent_path(), shader));
         } else fail();
     }
     if (!version || in.bad()) fail();

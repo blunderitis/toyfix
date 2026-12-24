@@ -1,3 +1,4 @@
+#include "project_archive.hpp"
 #include "project_settings.hpp"
 
 #include <algorithm>
@@ -45,7 +46,7 @@ void ProjectSettings::read(std::istream& in, const fs::path& directory) {
             row >> std::quoted(value);
             auto relative = fs::u8path(value);
             if (value.empty() || relative.has_root_path()) throw std::runtime_error(key + " requires a relative path");
-            (key == "project_text" ? projectText : postprocessShader) = (directory / relative).lexically_normal();
+            (key == "project_text" ? projectText : postprocessShader) = projectAsset(directory, relative);
         } else throw std::runtime_error("Unknown project setting: " + key);
         if (!row || !(row >> std::ws).eof()) throw std::runtime_error("Invalid project setting: " + key);
     }

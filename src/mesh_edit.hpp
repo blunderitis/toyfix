@@ -139,29 +139,27 @@ inline MeshPoint meshSelectionCenter(const Object& object, const MeshSelection& 
         for (int i = 0; i < 3; ++i) center[i] += point[i];
         ++count;
     }
+    if (count != selection.size()) throw std::runtime_error("Unknown vertex ID");
     if (!count) throw std::runtime_error("Select vertices first");
     for (float& component : center) component /= count;
     return center;
 }
 
-inline bool editMeshPoints(Object& object, const MeshSelection& selection, const MeshPoint& offset,
-                           char scaleAxis = 0, float factor = 1) {
-    if (!(factor > 0) || !std::isfinite(factor))
-        throw std::runtime_error("Scale must be positive and finite");
-    const auto center = factor == 1 ? MeshPoint{} : meshSelectionCenter(object, selection);
+// Update every corner of an ID together, including both sides of UV seams.
+template<class Edit>
+bool updateMeshPoints(Object& object, const MeshSelection& selection, Edit edit) {
     bool moved = false;
     for (auto& batch : object.batches)
-        for (auto& v : batch.vertices)
-            if (selection.count(v.point))
-                for (int i = 0; i < 3; ++i) {
-                    const float original = v.position[i];
-                    if (factor != 1 && (!scaleAxis || scaleAxis - 'x' == i))
-                        v.position[i] = center[i] + (v.position[i] - center[i]) * factor;
-                    v.position[i] += offset[i];
-                    moved |= original != v.position[i];
-                    if (!std::isfinite(v.position[i]))
-                        throw std::runtime_error("Vertex transform exceeds the scene's numeric range");
-                }
+        for (auto& v : batch.vertices) {
+            if (!selection.count(v.point)) continue;
+            const MeshPoint point = edit(v.point, MeshPoint{v.position[0],v.position[1],v.position[2]});
+            for (int i = 0; i < 3; ++i) {
+                if (!std::isfinite(point[i]))
+                    throw std::runtime_error("Vertex transform exceeds the scene's numeric range");
+                moved |= v.position[i] != point[i];
+                v.position[i] = point[i];
+            }
+        }
 
     if (!moved) return false;
 
@@ -197,4 +195,19 @@ inline bool editMeshPoints(Object& object, const MeshSelection& selection, const
                 for (int i = 0; i < 3; ++i) v.normal[i] = n[i] / length;
         }
     return true;
+}
+
+inline bool editMeshPoints(Object& object, const MeshSelection& selection, const MeshPoint& offset,
+                           char scaleAxis = 0, float factor = 1) {
+    if (!(factor > 0) || !std::isfinite(factor))
+        throw std::runtime_error("Scale must be positive and finite");
+    const auto center = factor == 1 ? MeshPoint{} : meshSelectionCenter(object, selection);
+    return updateMeshPoints(object,selection,[&](unsigned, MeshPoint p) {
+        for (int i = 0; i < 3; ++i) {
+            if (factor != 1 && (!scaleAxis || scaleAxis - 'x' == i))
+                p[i] = center[i] + (p[i] - center[i]) * factor;
+            p[i] += offset[i];
+        }
+        return p;
+    });
 }

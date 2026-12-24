@@ -56,6 +56,7 @@ struct Rail {
 
 bool isSplinePoint(const Scene &scene, int node) {
     const auto &o = scene.objects.at(node);
+    o.validateParent(node);
     return o.parent >= 0 && scene.objects[o.parent].spline && !o.spline && !o.isCamera() && !o.light &&
            o.batches.empty();
 }
@@ -95,9 +96,11 @@ SplineBake sampleSplineBake(const Scene &scene, int spline, int target, RenderRa
         throw std::runtime_error("Bake end must follow start inside the movie range");
     if (scene.fps > 1000)
         throw std::runtime_error("Pose clips support up to 1000 distinct frames per second");
-    for (int i = spline; i >= 0; i = scene.objects[i].parent)
+    for (int i = spline; i >= 0; i = scene.objects[i].parent) {
+        scene.objects.at(i).validateParent(i);
         if (i == target)
             throw std::runtime_error("Target cannot parent its own spline");
+    }
     if (isSplinePoint(scene, target) && scene.objects[target].parent == spline)
         throw std::runtime_error("Target cannot be a control point of the same spline");
     const auto &node = scene.objects.at(target);
@@ -111,7 +114,7 @@ SplineBake sampleSplineBake(const Scene &scene, int spline, int target, RenderRa
         const double t = double(frame - range.first) / (range.last - range.first);
         const Matrix &parent = node.parent < 0 ? identityMatrix : world[node.parent];
         const Matrix &base =
-            node.poses.empty() ? identityMatrix : node.poses[node.poses.size() == 1 ? 0 : frame];
+            node.basePose(frame);
         auto inverse = inverseAffine(compose(parent, base));
         AnimationKey key;
         key.frame = int(std::lround((frame - range.first) * 1000. / scene.fps));

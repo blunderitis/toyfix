@@ -9,7 +9,11 @@
 std::string previewState(const Scene& scene, const fs::path& path, int frame, bool playing,
                          int selected, const Navigation& nav, bool groupSelected, bool dirty, bool packed,
                          const InteractiveRun* run,
-                         const std::vector<std::pair<int, bool>>& secondarySelection) {
+                         const std::vector<std::pair<int, bool>>& secondarySelection,
+                         const ViewFocus* cameraPivot,
+                         const std::function<void(std::ostream&)>& editorFields) {
+    if (selected < -1 || (selected >= 0 && size_t(selected) >= scene.objects.size()))
+        throw std::runtime_error("Selected node is no longer in the scene");
     const auto* materialFrames = run ? &run->materialFrames : nullptr;
     std::ostringstream json;
     json << "{\"running\":true,\"scene\":" << jsonString(path.u8string())
@@ -27,6 +31,11 @@ std::string previewState(const Scene& scene, const fs::path& path, int frame, bo
          << ",\"focused_mesh\":";
     if (nav.focus && !nav.focus->node.empty()) json << jsonString(nav.focus->node);
     else json << "null";
+    const auto* pivot = scene.inspectionCameraNode() < 0 && nav.focus ? &*nav.focus : cameraPivot;
+    if (pivot) {
+        const auto& point = pivot->point;
+        json << ",\"orbit_pivot\":[" << point[0] << ',' << point[1] << ',' << point[2] << ']';
+    }
     if (run && run->physicsEngine()) {
         json << ",\"physics_engine\":" << jsonString(physicsEngineName(*run->physicsEngine()))
              << ",\"sensor_hits\":" << run->sensorHits();
@@ -45,7 +54,7 @@ std::string previewState(const Scene& scene, const fs::path& path, int frame, bo
     json << ",\"selected_nodes\":[";
     if (selected >= 0) {
         for (const auto& entry : secondarySelection)
-            json << jsonString(scene.objects[entry.first].name) << ",";
+            json << jsonString(scene.objects.at(entry.first).name) << ",";
         json << jsonString(scene.objects[selected].name);
     }
     json << "],\"selected_node\":";
@@ -198,6 +207,8 @@ std::string previewState(const Scene& scene, const fs::path& path, int frame, bo
              << ",\"world_position\":[" << world[i][12] << ',' << world[i][13] << ',' << world[i][14]
              << "]}";
     }
-    json << "]}";
+    json << ']';
+    if (editorFields) editorFields(json);
+    json << '}';
     return json.str();
 }

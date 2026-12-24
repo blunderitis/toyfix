@@ -31,7 +31,7 @@ struct Skin {
     std::vector<BindBone> skeleton;
     bool autoRagdoll = false;
     std::vector<SkinControl> controls;
-    size_t bones;
+    size_t bones = 0;
     std::map<unsigned, std::vector<SkinWeight>> weights;
     std::vector<SkinClip> clips;
 };
@@ -42,6 +42,7 @@ struct SkinPoseOverride {
     std::optional<Matrix> releaseWorld;
 };
 
+const SkinClip& checkedSkinClip(const Object& object, size_t index);
 void readSkins(Scene& scene, std::istream& in);
 void writeSkins(const Scene& scene, std::ostream& out);
 std::vector<Matrix> skinPalette(const Object& object, int frame, double fps, const SkinPlacement* preview = nullptr);

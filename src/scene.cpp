@@ -1,3 +1,4 @@
+#include "project_archive.hpp"
 #include "project_input.hpp"
 #include "material_files.hpp"
 #include "scene.hpp"
@@ -85,8 +86,13 @@ Matrix animationMatrix(const AnimationKey& key) {
     return offset;
 }
 
+void Object::validateParent(size_t index) const {
+    if (parent < -1 || (parent >= 0 && size_t(parent) >= index))
+        throw std::runtime_error("Parent must precede " + name);
+}
+
 Matrix Object::localPose(int frame) const {
-    const Matrix& base = poses.empty() ? identityMatrix : poses[poses.size() == 1 ? 0 : frame];
+    const Matrix& base = basePose(frame);
     return animation.empty() ? base : compose(base, animationMatrix(sampleAnimation(animation, frame)));
 }
 
@@ -149,7 +155,7 @@ Scene Scene::load(const fs::path& path) {
             int count;
             read(in, std::quoted(texture));
             if (!texture.empty())
-                batch.texturePath = fs::absolute(path.parent_path() / fs::u8path(texture)).lexically_normal();
+                batch.texturePath = fs::absolute(projectAsset(path.parent_path(), fs::u8path(texture)));
             read(in, count);
             if (count < 0 || (version < 3 && count % 3 != 0))
                 throw std::runtime_error("Invalid mesh face or corner count");

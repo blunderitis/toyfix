@@ -66,6 +66,7 @@ ScreenAxisDrag projectMoveAxis(const Matrix& parentView, const Matrix& projectio
                                char axis, float ndcX, float ndcY);
 std::optional<unsigned> pickMeshPoint(const Object& object, const Matrix& clip,
                                       Viewport view, int x, int y, float scaleX, float scaleY);
+int setParentAtFrame(Scene& scene, int node, int parent, int frame);
 void clearParentAtFrame(Scene& scene, int node, int frame);
 Object duplicateMesh(const Scene& scene, int node, int frame, const BodySettings* body);
 struct NodeTransform {
@@ -78,9 +79,9 @@ struct NodeTransform {
 };
 
 NodeTransform nodeTransform(const Scene& scene, int index, int frame);
-enum class TransformPart { scale, rotation, rotationScale, location, all };
+enum class TransformPart { scale, rotation, rotationScale, location, all, origin };
 // The caller owns undo, rollback and the GPU upload.
-bool applyMeshTransform(Scene& scene, int index, int frame, TransformPart part);
+bool applyMeshTransform(Scene& scene, int index, int frame, TransformPart part, MeshPoint origin = {});
 void rotateAroundPivot(Matrix& pose, const Matrix& offset);
 void transformNode(Scene& scene, const std::string& name, char mode, char axis, float amount,
                    bool localRotation = true);

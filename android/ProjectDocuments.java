@@ -44,7 +44,6 @@ final class ProjectDocuments {
         root = new File(a.getCacheDir(), "project-documents");
         locations = a.getSharedPreferences("project-locations", Activity.MODE_PRIVATE);
     }
-    String rootPath() { return root.getAbsolutePath(); }
 
     void pick(final int mode, final String suggestion) {
         activity.runOnUiThread(new Runnable() {

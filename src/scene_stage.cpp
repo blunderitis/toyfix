@@ -1,3 +1,4 @@
+#include "project_archive.hpp"
 #include "material_files.hpp"
 #include "scene.hpp"
 
@@ -99,7 +100,7 @@ void Scene::loadStage(std::istream& in, const fs::path& path) {
         if (name.empty() || properties < 0 || properties > 1024 ||
             !materials.try_emplace(name).second) throw std::runtime_error("Invalid material");
         auto& material = materials.at(name);
-        if (!shader.empty()) material.shaderPath = path.parent_path() / fs::u8path(shader);
+        if (!shader.empty()) material.shaderPath = projectAsset(path.parent_path(), fs::u8path(shader));
         for (int i = 0; i < properties; ++i) {
             std::string uniform;
             MaterialValue value;

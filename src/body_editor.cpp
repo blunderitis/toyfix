@@ -12,8 +12,8 @@ constexpr const char *shapes[] = {"Box", "Sphere", "Capsule", "Cylinder", "Plane
 constexpr const char *bodies[] = {"static", "kinematic", "dynamic", "switchable", "none"};
 constexpr bitgui::Color cyan{.18f, .9f, .93f}, orange{1, .65f, .15f};
 } // namespace
-BodyEditor::BodyEditor(const Object &node, const BodySettings *inherited, bool supportsLocks)
-    : name(node.name), supportsLocks(supportsLocks), parented(node.parent >= 0 && !node.skin) {
+BodyDraft::BodyDraft(int index, const Object &node, const BodySettings *inherited)
+    : index(index), name(node.name), parented(node.parent >= 0 && !node.skin) {
     fitted = {.01f, .01f, .01f};
     for (const auto &batch : node.batches)
         for (const auto &vertex : batch.vertices)
@@ -26,10 +26,70 @@ BodyEditor::BodyEditor(const Object &node, const BodySettings *inherited, bool s
         draft.size = fitted;
     }
     applied = draft;
-    if (draft.body == "none")
-        show(Page::body);
 }
-void BodyEditor::fitShape() {
+BodyEditor::BodyEditor(std::vector<BodyDraft> targets, bool locks)
+    : selection(std::move(targets)), supportsLocks(locks) {
+    if (!available(Page::properties)) show(Page::body);
+}
+bool BodyEditor::changed() const {
+    return !selection.all([](const auto& target){ return target.draft == target.applied; });
+}
+void BodyEditor::commit(bool detached) {
+    selection.edit([&](auto& target){
+        target.applied = target.draft;
+        if (detached) target.parented = false;
+    });
+}
+void BodyEditor::restore() {
+    selection.edit([](auto& target){ target.draft = target.applied; });
+}
+bool BodyEditor::canSwitch() const {
+    return !pad && !dragging() && !finger && pressed == -1 && page != Page::scaleFix && page != Page::detach;
+}
+const char* BodyEditor::unavailable(Page next) const {
+    if (next == Page::body || next == Page::main) return nullptr;
+    for (const auto& target : selection.targets()) {
+        const auto& body = target.draft;
+        if (body.body == "none") return "Choose a body type first";
+        switch (next) {
+        case Page::motion: case Page::locks:
+            if (body.body != "dynamic") return "This page needs a dynamic body";
+            break;
+        case Page::push:
+            if (!body.supportsPush()) return "Push needs a dynamic or switchable body";
+            break;
+        case Page::size:
+            if (body.shape == Shape::plane) return "A plane has no editable dimensions";
+            if (body.shape != selection.active().draft.shape) return "Select matching shapes to edit dimensions";
+            break;
+        case Page::extraSize: case Page::extraOffset:
+            if (!body.extraBox) return "Add an extra box first";
+            break;
+        default: break;
+        }
+    }
+    return nullptr;
+}
+bool BodyEditor::resume(const BodyEditor& previous) {
+    if (!previous.canSwitch()) return false;
+    if (auto reason = unavailable(previous.page)) {
+        error = reason;
+        return false;
+    }
+    menuSource = previous.menuSource;
+    page = previous.page;
+    const auto old = previous.rows().at(previous.cursor);
+    const auto list = rows();
+    // Optional rows can disappear or shift when the selection changes.
+    auto same = [&](const Row& row){
+        if (old.field) return row.field == old.field;
+        return row.label.substr(0,row.label.find("   ")) == old.label.substr(0,old.label.find("   "));
+    };
+    auto match = std::find_if(list.begin(),list.end(),same);
+    if (match != list.end()) cursor = size_t(match-list.begin());
+    return true;
+}
+void BodyDraft::fitShape() {
     draft.size = fitted;
     if (draft.shape == Shape::sphere)
         draft.size[0] = *std::max_element(fitted.begin(), fitted.end()) * .5f;
@@ -45,7 +105,10 @@ void BodyEditor::show(Page next) {
     pad.reset();
     error.clear();
 }
-float BodyEditor::value(Field f) const {
+std::optional<float> BodyEditor::commonValue(Field f) const {
+    return selection.common([&](const BodyDraft& target){ return value(target.draft,f); });
+}
+float BodyEditor::value(const BodySettings& draft, Field f) {
     if (f <= Field::sizeZ)
         return draft.size[int(f)];
     if (f == Field::friction)
@@ -54,42 +117,44 @@ float BodyEditor::value(Field f) const {
         return draft.effectiveRestitution();
     if (f == Field::density)
         return draft.effectiveDensity();
-    if (f >= Field::offsetX) return draft.extraBox->offset[int(f) - int(Field::offsetX)];
-    if (f >= Field::boxX) return draft.extraBox->size[int(f) - int(Field::boxX)];
+    if (f >= Field::offsetX) return draft.extraBox.value().offset[int(f) - int(Field::offsetX)];
+    if (f >= Field::boxX) return draft.extraBox.value().size[int(f) - int(Field::boxX)];
     if (f >= Field::spinX) return draft.angularVelocity.value_or(V{})[int(f) - int(Field::spinX)];
     if (f >= Field::velocityX) return draft.velocity.value_or(V{})[int(f) - int(Field::velocityX)];
     return draft.push.value_or(V{})[int(f) - int(Field::pushX)];
 }
 void BodyEditor::set(Field f, float v) {
-    auto before = draft;
-    if (f <= Field::sizeZ)
-        draft.size[int(f)] = v;
-    else if (f == Field::friction)
-        draft.friction = v;
-    else if (f == Field::bounce)
-        draft.restitution = v;
-    else if (f == Field::density)
-        draft.density = v;
-    else if (f >= Field::offsetX)
-        draft.extraBox->offset[int(f) - int(Field::offsetX)] = v;
-    else if (f >= Field::boxX)
-        draft.extraBox->size[int(f) - int(Field::boxX)] = v;
-    else if (f >= Field::velocityX) {
-        const bool spin = f >= Field::spinX;
-        auto& motion = spin ? draft.angularVelocity : draft.velocity;
-        auto vector = motion.value_or(V{});
-        vector[int(f) - int(spin ? Field::spinX : Field::velocityX)] = v;
-        motion = vector; // An explicit zero overrides an inherited launch.
-    } else {
-        auto vec = draft.push.value_or(V{});
-        vec[int(f) - int(Field::pushX)] = v;
-        draft.push = vec == V{} ? std::optional<V>{} : std::optional<V>{vec};
-    }
     try {
-        draft.validate();
+        selection.edit([&](BodyDraft& target){
+            auto& draft = target.draft;
+            if (f <= Field::sizeZ)
+                draft.size[int(f)] = v;
+            else if (f == Field::friction)
+                draft.friction = v;
+            else if (f == Field::bounce)
+                draft.restitution = v;
+            else if (f == Field::density)
+                draft.density = v;
+            else if (f >= Field::offsetX)
+                draft.extraBox.value().offset[int(f) - int(Field::offsetX)] = v;
+            else if (f >= Field::boxX)
+                draft.extraBox.value().size[int(f) - int(Field::boxX)] = v;
+            else if (f >= Field::velocityX) {
+                const bool spin = f >= Field::spinX;
+                auto& motion = spin ? draft.angularVelocity : draft.velocity;
+                auto vector = motion.value_or(V{});
+                vector[int(f) - int(spin ? Field::spinX : Field::velocityX)] = v;
+                motion = vector; // An explicit zero overrides an inherited launch.
+            } else {
+                auto vec = draft.push.value_or(V{});
+                vec[int(f) - int(Field::pushX)] = v;
+                draft.push = vec == V{} ? std::optional<V>{} : std::optional<V>{vec};
+            }
+            draft.validate();
+        });
         error.clear();
     } catch (const std::exception &e) {
-        draft = before;
+        restore();
         error = e.what();
     }
 }
@@ -97,25 +162,36 @@ std::vector<BodyEditor::Row> BodyEditor::rows() const {
     std::vector<Row> r;
     auto row = [&](std::string s) { r.push_back({std::move(s), {}}); };
     auto field = [&](std::string s, Field f) {
-        r.push_back({s + "   " + bitgui::formatHudNumber(value(f)), f});
+        const auto number = commonValue(f);
+        r.push_back({s + "   " + (number ? bitgui::formatHudNumber(*number) : Selection::mixed), f, false, false, !number});
     };
+    auto property = [&](const std::string& label, auto read) {
+        const auto text = selection.common([&](const BodyDraft& t){ return std::string(read(t.draft)); });
+        row(label + "   " + text.value_or(Selection::mixed));
+        r.back().mixed = !text;
+    };
+    const auto& draft = selection.active().draft;
     switch (page) {
     case Page::main:
-        row("Body   " + draft.body);
-        if (draft.body != "none") {
-            row(std::string("Shape   ") + shapes[int(draft.shape)]);
-            if (draft.shape != Shape::plane)
-                row("Dimensions");
-            if (draft.shape != Shape::plane)
-                row(draft.extraBox ? "Extra box" : "Add extra box");
+        property("Body",[](const auto& b){ return b.body; });
+        if (available(Page::properties)) {
+            property("Shape",[](const auto& b){ return shapes[int(b.shape)]; });
+            if (available(Page::size)) row("Dimensions");
+            if (available(Page::extraOffset)) row("Extra box");
+            else if (selection.all([](const auto& t){ return !t.draft.extraBox && t.draft.shape != Shape::plane; }))
+                row("Add extra box");
             row("Properties");
-            if (draft.body == "dynamic" || draft.body == "switchable") {
-                const bool zero = draft.push.value_or(V{}) == V{};
-                r.push_back({zero ? "Push   0" : "Push", {}, false, true});
+            if (available(Page::push)) {
+                const bool zero = selection.all([](const auto& t){ return t.draft.push.value_or(V{}) == V{}; });
+                row(zero ? "Push   0" : "Push");
+                r.back().editPush = true;
             }
-            if (draft.body == "dynamic") row("Starting motion");
-            if (draft.supportsSensor()) r.push_back({draft.isSensor() ? "Sensor   On" : "Sensor   Off", {}, true});
-            if (draft.body == "dynamic") row(supportsLocks ? "Axis locks" : "Axis locks (Bullet3)");
+            if (available(Page::motion)) row("Starting motion");
+            if (selection.all([](const auto& t){ return t.draft.supportsSensor(); })) {
+                property("Sensor",[](const auto& b){ return b.isSensor() ? "On" : "Off"; });
+                r.back().sensorToggle = true;
+            }
+            if (available(Page::locks)) row(supportsLocks ? "Axis locks" : "Axis locks (Bullet3)");
         }
         break;
     case Page::scaleFix:
@@ -153,11 +229,11 @@ std::vector<BodyEditor::Row> BodyEditor::rows() const {
         break;
     case Page::locks:
         for (bool rotate : {false, true}) {
-            const auto factors = (rotate ? draft.angularFactor : draft.linearFactor).value_or(BodySettings::freeAxes);
             for (int axis = 0; axis < 3; ++axis) {
-                const float v = factors[axis];
-                const std::string state = v == 0 ? "Locked" : v == 1 ? "Free" : bitgui::formatHudNumber(v);
-                row(std::string(rotate ? "Rotate " : "Move ") + "XYZ"[axis] + "   " + state);
+                property(std::string(rotate ? "Rotate " : "Move ") + "XYZ"[axis], [&](const auto& b) {
+                    const float v = (rotate ? b.angularFactor : b.linearFactor).value_or(BodySettings::freeAxes)[axis];
+                    return v == 0 ? std::string("Locked") : v == 1 ? std::string("Free") : bitgui::formatHudNumber(v);
+                });
             }
         }
         row("Back");
@@ -183,7 +259,7 @@ std::vector<BodyEditor::Row> BodyEditor::rows() const {
         field("X", Field::pushX);
         field("Y", Field::pushY);
         field("Z", Field::pushZ);
-        row(draft.localPush ? "Axes   local" : "Axes   world");
+        property("Axes",[](const auto& b){ return b.localPush ? "local" : "world"; });
         row("Back");
         break;
     }
@@ -191,43 +267,55 @@ std::vector<BodyEditor::Row> BodyEditor::rows() const {
 }
 BodyEditor::Action BodyEditor::activate() {
     auto r = rows().at(cursor);
+    const auto& active = selection.active().draft;
+    if (page != Page::scaleFix && page != Page::detach) error.clear();
     if (r.field) {
-        pad.emplace(value(*r.field));
+        if (auto v = commonValue(*r.field)) pad.emplace(*v);
+        else pad.emplace();
         error.clear();
     } else if (r.label == "Back")
         show(page == Page::detach || page == Page::scaleFix ? Page::body : Page::main);
     else if (page == Page::scaleFix) {
-        draft = retryBody;
+        selection.edit([&](BodyDraft& t){ t.draft = retryBody; });
         show(Page::main);
         return Action::applyScale;
     } else if (page == Page::body || page == Page::detach) {
         const bool detach = page == Page::detach;
         const std::string type = bodies[detach ? pendingBody : cursor];
-        if (parented && !detach && type != "static" && type != "none") {
+        if (!detach && type != "static" && type != "none" &&
+            !selection.all([](const auto& t){ return !t.parented; })) {
+            if (selection.multiple()) {
+                error = "Clear parents individually before assigning this body type";
+                return Action::stay;
+            }
             pendingBody = cursor;
             show(Page::detach);
             error = type + " needs a root object. Clear parent and keep the current world pose?";
             return Action::stay;
         }
-        draft.body = type;
-        if (draft.body == "none") draft.extraBox.reset();
-        if (draft.isSensor() && !draft.supportsSensor()) draft.sensorOverride = false;
-        if (draft.body != "dynamic") draft.clearDynamicMotion();
-        if (draft.body == "static" || draft.body == "kinematic")
-            draft.push.reset();
+        selection.edit([&](BodyDraft& target){
+            auto& draft = target.draft;
+            draft.body = type;
+            if (draft.body == "none") draft.extraBox.reset();
+            if (draft.isSensor() && !draft.supportsSensor()) draft.sensorOverride = false;
+            if (draft.body != "dynamic") draft.clearDynamicMotion();
+            if (!draft.supportsPush()) draft.push.reset();
+        });
         show(Page::main);
         if (detach) return Action::clearParent;
     } else if (page == Page::shape) {
         auto s = Shape(cursor);
-        if (s != draft.shape) {
-            if (s == Shape::plane && draft.extraBox) {
-                error = "Remove the extra box before choosing a plane";
-                return Action::stay;
-            }
+        if (s == Shape::plane && !selection.all([](const auto& t){ return !t.draft.extraBox; })) {
+            error = "Remove the extra box before choosing a plane";
+            return Action::stay;
+        }
+        selection.edit([&](BodyDraft& target){
+            auto& draft = target.draft;
+            if (s == draft.shape) return;
             draft.shape = s;
             if (draft.isSensor() && !draft.supportsSensor()) draft.sensorOverride = false;
-            fitShape();
-        }
+            target.fitShape();
+        });
         show(Page::main);
     } else if (page == Page::main) {
         if (cursor == 0)
@@ -237,15 +325,18 @@ BodyEditor::Action BodyEditor::activate() {
         else if (r.label == "Dimensions")
             show(Page::size);
         else if (r.label == "Add extra box" || r.label == "Extra box") {
-            if (!draft.extraBox) {
-                draft.extraBox = BodySettings::Box{fitted, {0, -fitted[1], 0}};
-                draft.removedExtraBox = false;
-            }
+            selection.edit([](BodyDraft& t){
+                if (t.draft.extraBox) return;
+                t.draft.extraBox = BodySettings::Box{t.fitted, {0, -t.fitted[1], 0}};
+                t.draft.removedExtraBox = false;
+            });
             show(Page::extraOffset);
         } else if (r.label == "Properties")
             show(Page::properties);
-        else if (r.sensorToggle)
-            draft.sensorOverride = !draft.isSensor();
+        else if (r.sensorToggle) {
+            const bool on = r.mixed || !active.isSensor();
+            selection.edit([&](BodyDraft& t){ t.draft.sensorOverride = on; });
+        }
         else if (r.label == "Starting motion")
             show(Page::motion);
         else if (r.editPush)
@@ -255,20 +346,27 @@ BodyEditor::Action BodyEditor::activate() {
         else
             error = "Axis locks require Bullet3";
     } else if (page == Page::locks) {
-        auto& factor = cursor < 3 ? draft.linearFactor : draft.angularFactor;
-        if (!factor) factor = BodySettings::freeAxes;
-        float& axis = (*factor)[cursor % 3];
-        axis = axis == 0 ? 1 : 0;
+        const auto& factor = cursor < 3 ? active.linearFactor : active.angularFactor;
+        const float next = !r.mixed && factor.value_or(BodySettings::freeAxes)[cursor%3] == 0 ? 1 : 0;
+        selection.edit([&](BodyDraft& t){
+            auto& axes = cursor < 3 ? t.draft.linearFactor : t.draft.angularFactor;
+            if (!axes) axes = BodySettings::freeAxes;
+            (*axes)[cursor%3] = next;
+        });
     } else if (editingBox()) {
         if (r.label == "Remove extra box") {
-            draft.extraBox.reset();
-            draft.removedExtraBox = true;
+            selection.edit([](BodyDraft& t){
+                t.draft.extraBox.reset();
+                t.draft.removedExtraBox = true;
+            });
             show(Page::main);
         } else show(page == Page::extraSize ? Page::extraOffset : Page::extraSize);
     } else if (page == Page::size)
-        fitShape();
-    else if (page == Page::push)
-        draft.localPush = !draft.localPush;
+        selection.edit([](BodyDraft& t){ t.fitShape(); });
+    else if (page == Page::push) {
+        const bool local = r.mixed || !active.localPush;
+        selection.edit([&](BodyDraft& t){ t.draft.localPush = local; });
+    }
     return Action::stay;
 }
 void BodyEditor::finishNumber(bitgui::NumberPad::Action a) {
@@ -285,8 +383,8 @@ void BodyEditor::finishNumber(bitgui::NumberPad::Action a) {
             error = "Enter a finite number";
     }
 }
-// A modal editor consumes input even outside its panel. Window and app events
-// still go through the main dispatcher.
+// A press outside menu and collider handles belongs to viewport navigation
+// or selection. Keep the whole gesture with whichever surface accepted it.
 std::optional<BodyEditor::Action> BodyEditor::handleInput(const SDL_Event& e, const bitgui::DisplaySpace& space) {
     if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
         finger.reset();
@@ -307,8 +405,11 @@ std::optional<BodyEditor::Action> BodyEditor::handleInput(const SDL_Event& e, co
             cancelPointer();
             return Action::stay;
         }
-        return pointer(int(f.x * space.width), space.height - 1 - int(f.y * space.height), down, up);
+        auto action = pointer(int(f.x * space.width), space.height - 1 - int(f.y * space.height), down, up);
+        if (action == Action::viewport) finger.reset();
+        return action;
     }
+    if (e.type == SDL_EVENT_MOUSE_MOTION && !dragging()) return Action::stay;
     if (!finger && e.type == SDL_EVENT_MOUSE_MOTION && e.motion.which != SDL_TOUCH_MOUSEID)
         return pointer(space.inputX(e.motion.x), space.inputY(e.motion.y), false, false);
     if (!finger && (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
@@ -329,7 +430,8 @@ BodyEditor::Action BodyEditor::key(SDL_Keycode k) {
             return Action::close;
         show(page == Page::detach || page == Page::scaleFix ? Page::body : Page::main);
     }
-    auto n = rows().size();
+    const auto n = rows().size();
+    if (!n) return Action::stay;
     if (k == SDLK_UP)
         cursor = (cursor + n - 1) % n;
     if (k == SDLK_DOWN)
@@ -345,7 +447,19 @@ bitgui::CalloutRow BodyEditor::closeBox() const {
     const int side = std::min(panel.width, panel.height);
     return {panel.x + panel.width - side, panel.y, side, panel.height};
 }
+bitgui::CalloutRow BodyEditor::multiBox() const {
+    const auto close = closeBox();
+    const int width = std::min(76,close.x-panel.x);
+    return {close.x-width,panel.y,width,panel.height};
+}
+bool BodyEditor::overMenu(int x, int y) const {
+    return panel.contains(x,y) || (pad && keypad.contains(x,y)) || notice.contains(x,y) ||
+           (x >= panel.x && x < panel.x+panel.width && y < panel.y &&
+            y >= panel.y-rowHeight*int(pad ? 1 : rows().size()));
+}
 void BodyEditor::layout(int w, int h, const Matrix &pose, const Camera &cam) {
+    const auto& draft = selection.active().draft;
+    if (editingBox() && unavailable(page)) show(Page::main);
     world = pose;
     worldClip = compose(cam.projection, cam.view);
     clip = compose(worldClip, world);
@@ -370,8 +484,8 @@ void BodyEditor::layout(int w, int h, const Matrix &pose, const Camera &cam) {
             tip = push;
             tip[i] += .3f;
         } else if (editingBox()) {
-            tip = draft.extraBox->offset;
-            tip[i] += draft.extraBox->size[i] * .5f;
+            tip = draft.extraBox.value().offset;
+            tip[i] += draft.extraBox.value().size[i] * .5f;
             if (page == Page::extraSize) factor = .5f;
         } else {
             factor = draft.shape == Shape::box || i == 1 ? .5f : 1.f;
@@ -398,25 +512,26 @@ BodyEditor::Field BodyEditor::handleField(int axis) const {
     return Field(int(first) + axis);
 }
 void BodyEditor::offerScaleFix(bool detach) {
-    retryBody = draft;
+    retryBody = selection.active().draft;
     retryDetach = detach;
     // Keep the unaccepted body out of live edits, including pointer motion.
-    draft = applied;
+    restore();
     show(Page::scaleFix);
     error = std::string("Colliders need unit scale. ") + (detach ? "Clear parent, apply" : "Apply") +
             " scale to the mesh and fit the " + retryBody.body + " collider?";
 }
 void BodyEditor::revert() {
-    draft = applied;
+    restore();
     show(Page::main);
 }
 bitgui::CalloutRow BodyEditor::layoutMenu(int bottom, bitgui::CalloutRow badge, int count) {
     // Size rows for the longest page (dynamic body plus title). Only the
     // visible rows affect placement so short pages stay near the toolbar.
-    constexpr int margin = 6, maxRows = 10, preferredWidth = 184, touchHeight = 32, maxHeight = 36;
+    constexpr int margin = 6, maxRows = 10, preferredWidth = 264, touchHeight = 32, maxHeight = 36;
     const int floor = std::clamp(bottom + margin, margin, std::max(margin, view.height - margin - maxRows * touchHeight));
     const bitgui::CalloutRow area{margin, floor, std::max(0, view.width - 2 * margin), std::max(0, view.height - margin - floor)};
-    auto source = menuSource.width > 0 ? menuSource : badge;
+    if (menuSource.width <= 0 && badge.width > 0) menuSource = badge;
+    auto source = menuSource;
     if (source.width <= 0) source = {0, view.height - margin, 0, 0};
     const int available = std::clamp(area.height / maxRows, 1, maxHeight);
     rowHeight = std::min(available, std::max(touchHeight, (source.y + source.height - floor) / maxRows));
@@ -427,7 +542,9 @@ bitgui::CalloutRow BodyEditor::layoutMenu(int bottom, bitgui::CalloutRow badge, 
     keypad = {panel.x, panel.y - (1 + keypadRows) * rowHeight, panel.width, keypadRows * rowHeight};
     return box;
 }
-void BodyEditor::draw(bitgui::Canvas &c, int bottom, bitgui::CalloutRow badge) {
+void BodyEditor::draw(bitgui::Canvas &c, int bottom, bitgui::CalloutRow badge, bool multiSelect) {
+    const auto& draft = selection.active().draft;
+    const auto& fitted = selection.active().fitted;
     outline.clear();
     auto segment = [&](V a, V b, Page target = Page::size) {
         auto p = projectMeshPoint(a, clip, view), q = projectMeshPoint(b, clip, view);
@@ -489,7 +606,7 @@ void BodyEditor::draw(bitgui::Canvas &c, int bottom, bitgui::CalloutRow badge) {
                     }
                 }
         }
-        if (draft.extraBox) drawBox(draft.extraBox->size, draft.extraBox->offset, Page::extraOffset);
+        if (draft.extraBox) drawBox(draft.extraBox.value().size, draft.extraBox.value().offset, Page::extraOffset);
         if (draft.push || page == Page::push) {
             auto p = projectMeshPoint({}, clip, view), q = pushTip;
             if (p && q) {
@@ -518,7 +635,9 @@ void BodyEditor::draw(bitgui::Canvas &c, int bottom, bitgui::CalloutRow badge) {
     const auto r = rows();
     const auto menu = layoutMenu(bottom, badge, int(r.size()));
     const auto close = closeBox();
-    bitgui::HudControl({panel.x, panel.y, panel.width-close.width, panel.height}).button(c, "Physics | " + name);
+    const auto multi = multiBox();
+    bitgui::HudControl({panel.x, panel.y, multi.x-panel.x, panel.height}).button(c, "Physics | " + title());
+    bitgui::HudControl(multi).toggle(c,"Multi",multiSelect,"Add or remove objects (Shift+click or Alt+3). Tab switches objects.");
     bitgui::HudControl(close).closeButton(c, "Close physics editor (X)");
     if (pad) {
         bitgui::HudControl(rowBox(0)).button(c, pad->value());
@@ -527,6 +646,10 @@ void BodyEditor::draw(bitgui::Canvas &c, int bottom, bitgui::CalloutRow badge) {
         for (size_t i = 0; i < r.size(); ++i) {
             const auto bounds = rowBox(int(i));
             bitgui::HudControl(bounds).choice(c, r[i].label, i == cursor, r[i].label == "Back");
+            if (r[i].mixed) {
+                c.tooltip(bounds.x,bounds.y,bounds.width,bounds.height,Selection::mixedHint);
+                continue;
+            }
             if (page == Page::scaleFix && i == 0)
                 c.tooltip(bounds.x,bounds.y,bounds.width,bounds.height,"Keep the mesh in place and reset scale to 1. Undo restores both edits.");
             if (r[i].label == "Add extra box" || r[i].label == "Extra box")
@@ -555,6 +678,7 @@ void BodyEditor::draw(bitgui::Canvas &c, int bottom, bitgui::CalloutRow badge) {
     notice = bitgui::drawMenuNotice(c, {0, floor, view.width, view.height - floor}, menu, error);
 }
 BodyEditor::Action BodyEditor::pointer(int x, int y, bool down, bool up) {
+    const auto& draft = selection.active().draft;
     if (!dragging() && notice.contains(x, y)) {
         pressed = -1;
         return Action::stay;
@@ -570,10 +694,12 @@ BodyEditor::Action BodyEditor::pointer(int x, int y, bool down, bool up) {
         try {
             auto delta = viewPlaneMove(pushView, projection, pushDepth, 2 * (x - startX) / view.width,
                                        2 * (y - startY) / view.height);
-            auto vec = initialPush;
-            for (int i = 0; i < 3; ++i)
-                vec[i] = std::clamp(vec[i] + delta[i], -100.f, 100.f);
-            draft.push = vec;
+            selection.edit([&](BodyDraft& target){
+                auto vec = target.applied.push.value_or(V{});
+                for (int i = 0; i < 3; ++i)
+                    vec[i] = std::clamp(vec[i] + delta[i], -100.f, 100.f);
+                target.draft.push = vec;
+            });
         } catch (const std::exception &e) {
             error = e.what();
         }
@@ -586,7 +712,6 @@ BodyEditor::Action BodyEditor::pointer(int x, int y, bool down, bool up) {
         show(Page::push);
         startX = x;
         startY = y;
-        initialPush = draft.push.value_or(V{});
         dragPush = true;
         return Action::stay;
     }
@@ -595,7 +720,8 @@ BodyEditor::Action BodyEditor::pointer(int x, int y, bool down, bool up) {
             float vx = b.x - a.x, vy = b.y - a.y, len = vx * vx + vy * vy;
             float t = len ? std::clamp(((x - a.x) * vx + (y - a.y) * vy) / len, 0.f, 1.f) : 0.f;
             if (std::hypot(a.x + t * vx - x, a.y + t * vy - y) < 9) {
-                show(target);
+                if (available(target)) show(target);
+                else error = "Select matching collider shapes to edit their dimensions";
                 return Action::stay;
             }
         }
@@ -619,10 +745,23 @@ BodyEditor::Action BodyEditor::pointer(int x, int y, bool down, bool up) {
                 dragAxis = i;
                 startX = x;
                 startY = y;
-                startValue = value(handleField(i));
+                startValue = value(draft,handleField(i));
                 return Action::stay;
             }
-    constexpr int closeTarget = -2;
+    if (down && !overPanel && !pad && page != Page::scaleFix && page != Page::detach)
+        return Action::viewport;
+    constexpr int closeTarget = -2, multiTarget = -3;
+    if (down && multiBox().contains(x,y)) {
+        pressed = multiTarget;
+        return Action::stay;
+    }
+    if (pressed == multiTarget) {
+        if (up) {
+            pressed = -1;
+            if (multiBox().contains(x,y)) return Action::toggleMultiple;
+        }
+        return Action::stay;
+    }
     if (down && closeBox().contains(x,y)) {
         pressed = closeTarget;
         return Action::stay;
@@ -641,10 +780,13 @@ BodyEditor::Action BodyEditor::pointer(int x, int y, bool down, bool up) {
     }
     if (down)
         pressed = hit;
-    if (up && hit >= 0 && hit == pressed) {
+    if (up) {
+        const bool activateRow = hit >= 0 && hit == pressed;
         pressed = -1;
-        cursor = size_t(hit);
-        return activate();
+        if (activateRow) {
+            cursor = size_t(hit);
+            return activate();
+        }
     }
     return Action::stay;
 }

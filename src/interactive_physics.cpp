@@ -10,6 +10,15 @@
 #include <set>
 
 namespace {
+constexpr float gravityY = -9.8f;
+constexpr int solverIterations = 20;
+
+template<class Body>
+Body& requireBody(Body* body) {
+    if (!body) throw std::runtime_error("Physics body is unavailable");
+    return *body;
+}
+
 constexpr float timestep = InteractiveStepClock::step;
 
 q3Vec3 column(const Matrix& matrix, int index) {
@@ -41,11 +50,20 @@ struct InteractivePhysics::Backend {
     virtual bool beganContact(size_t, size_t) const { return false; }
     virtual bool enteredSensor(size_t, size_t) const { return false; }
     virtual bool leftBounds(size_t) const { return false; }
-    virtual void resetBody(size_t, const Matrix&) {}
-    virtual void setVelocity(size_t, const Vector&) {}
+    virtual void resetBody(size_t, const Matrix&) {
+        throw std::runtime_error("Body reset requires Bullet3");
+    }
+    virtual void setVelocity(size_t, const Vector&) {
+        throw std::runtime_error("Setting velocity during a run requires Bullet3");
+    }
     virtual bool sleeping(size_t) const { return false; }
-    virtual void makeKinematic(size_t) {}
-    virtual void repose(size_t, const Matrix&, const Vector&) {}
+    virtual void makeKinematic(size_t) {
+        throw std::runtime_error("Kinematic bodies require Bullet3");
+    }
+    virtual bool supportsRepose() const { return false; }
+    virtual void repose(size_t, const Matrix&, const Vector&) {
+        throw std::runtime_error("Changing a paused body requires Bullet3");
+    }
     virtual void makeDynamic(size_t, bool) {
         throw std::runtime_error("Kinematic handoff requires Bullet3");
     }
@@ -138,7 +156,7 @@ struct InteractivePhysics::Backend::Qu3eWorld final : Backend, q3ContactListener
     }
 
     Matrix pose(size_t node) const override {
-        const auto transform = bodies[node]->GetTransform();
+        const auto transform = requireBody(bodies.at(node)).GetTransform();
         Matrix result = identityMatrix;
         for (int col = 0; col < 3; ++col)
             for (int row = 0; row < 3; ++row)
@@ -168,8 +186,8 @@ struct InteractivePhysics::Backend::ReactWorld final : Backend, rp::EventListene
 
     rp::PhysicsWorld* makeWorld() {
         rp::PhysicsWorld::WorldSettings settings;
-        settings.gravity = {0, -9.8f, 0};
-        settings.defaultVelocitySolverNbIterations = 20;
+        settings.gravity = {0, gravityY, 0};
+        settings.defaultVelocitySolverNbIterations = solverIterations;
         return common.createPhysicsWorld(settings);
     }
 
@@ -251,7 +269,7 @@ struct InteractivePhysics::Backend::ReactWorld final : Backend, rp::EventListene
     }
 
     Matrix pose(size_t node) const override {
-        const auto& transform = bodies[node]->getTransform();
+        const auto& transform = requireBody(bodies.at(node)).getTransform();
         const auto rotation = transform.getOrientation().getMatrix();
         Matrix result = identityMatrix;
         for (int col = 0; col < 3; ++col)
@@ -293,8 +311,8 @@ struct InteractivePhysics::Backend::BulletWorld final : Backend {
     std::set<size_t> exitedBounds;
 
     explicit BulletWorld(size_t nodes) : Backend(nodes), actors(nodes) {
-        world.setGravity({0, -9.8f, 0});
-        world.getSolverInfo().m_numIterations = 20;
+        world.setGravity({0, gravityY, 0});
+        world.getSolverInfo().m_numIterations = solverIterations;
     }
 
     ~BulletWorld() override {
@@ -411,7 +429,7 @@ struct InteractivePhysics::Backend::BulletWorld final : Backend {
 
     void push(size_t node, const Vector& velocity, const Vector& spin) override {
         auto* body = actors[node].body.get();
-        if (!body || body->isStaticOrKinematicObject()) return;
+        if (!body || body->isStaticOrKinematicObject() || !(body->getInvMass() > 0)) return;
         body->activate();
         body->applyCentralImpulse(vector(velocity) / body->getInvMass());
         body->setAngularVelocity(body->getAngularVelocity() + unlocked(spin, body->getAngularFactor()));
@@ -423,13 +441,21 @@ struct InteractivePhysics::Backend::BulletWorld final : Backend {
         });
     }
 
+    // A body removed from the world can still exist without a collision proxy.
+    static btBroadphaseProxy& proxyFor(btRigidBody& body) {
+        auto* proxy = body.getBroadphaseHandle();
+        if (!proxy) throw std::runtime_error("Physics body is outside the collision world");
+        return *proxy;
+    }
+
     void makeDynamic(size_t node, bool inheritVelocity) override {
-        auto& actor = actors[node];
-        auto& body = *actor.body;
+        auto& actor = actors.at(node);
+        auto& body = requireBody(actor.body.get());
         const auto linear = inheritVelocity ? body.getLinearVelocity() : btVector3(0, 0, 0);
         const auto angular = inheritVelocity ? body.getAngularVelocity() : btVector3(0, 0, 0);
-        const int group = body.getBroadphaseHandle()->m_collisionFilterGroup;
-        const int mask = body.getBroadphaseHandle()->m_collisionFilterMask;
+        const auto& proxy = proxyFor(body);
+        const int group = proxy.m_collisionFilterGroup;
+        const int mask = proxy.m_collisionFilterMask;
         world.removeRigidBody(&body);
         body.setCollisionFlags(body.getCollisionFlags() & ~btCollisionObject::CF_KINEMATIC_OBJECT);
         btVector3 inertia;
@@ -442,9 +468,14 @@ struct InteractivePhysics::Backend::BulletWorld final : Backend {
         world.addRigidBody(&body, group, mask);
     }
 
+    bool supportsRepose() const override { return true; }
+
     void repose(size_t node, const Matrix& pose, const Vector& scale) override {
-        auto& actor = actors[node];
-        auto& body = *actor.body;
+        auto& actor = actors.at(node);
+        auto& body = requireBody(actor.body.get());
+        if (!actor.primary || body.isStaticOrKinematicObject() || !(body.getInvMass() > 0))
+            throw std::runtime_error("Repose requires a dynamic collider");
+        proxyFor(body);
         actor.primary->setLocalScaling(vector(scale));
         if (actor.compound) actor.compound->updateChildTransform(0, actor.compound->getChildTransform(0));
         const btScalar mass = 1 / body.getInvMass();
@@ -455,7 +486,8 @@ struct InteractivePhysics::Backend::BulletWorld final : Backend {
     }
 
     void resetBody(size_t node, const Matrix& pose) override {
-        auto& body = *actors[node].body;
+        auto& body = requireBody(actors.at(node).body.get());
+        auto& proxy = proxyFor(body);
         btTransform transform;
         transform.setFromOpenGLMatrix(pose.data());
         body.setCenterOfMassTransform(transform);
@@ -465,14 +497,15 @@ struct InteractivePhysics::Backend::BulletWorld final : Backend {
         body.setAngularVelocity(zero);
         body.clearForces();
         body.activate(true);
-        world.getBroadphase()->getOverlappingPairCache()->cleanProxyFromPairs(body.getBroadphaseHandle(), &dispatcher);
+        world.getBroadphase()->getOverlappingPairCache()->cleanProxyFromPairs(&proxy, &dispatcher);
         world.updateSingleAabb(&body);
     }
 
     void makeKinematic(size_t node) override {
-        auto& body = *actors[node].body;
-        const int group = body.getBroadphaseHandle()->m_collisionFilterGroup;
-        const int mask = body.getBroadphaseHandle()->m_collisionFilterMask;
+        auto& body = requireBody(actors.at(node).body.get());
+        const auto& proxy = proxyFor(body);
+        const int group = proxy.m_collisionFilterGroup;
+        const int mask = proxy.m_collisionFilterMask;
         world.removeRigidBody(&body);
         const btVector3 zero(0, 0, 0);
         body.setLinearVelocity(zero);
@@ -497,19 +530,19 @@ struct InteractivePhysics::Backend::BulletWorld final : Backend {
     bool leftBounds(size_t node) const override { return exitedBounds.count(node) != 0; }
 
     void setVelocity(size_t node, const Vector& velocity) override {
-        auto& body = *actors[node].body;
+        auto& body = requireBody(actors.at(node).body.get());
         body.setLinearVelocity(vector(velocity) * body.getLinearFactor());
         body.activate(true);
     }
 
     bool sleeping(size_t node) const override {
-        return actors[node].body->getActivationState() == ISLAND_SLEEPING;
+        return requireBody(actors.at(node).body.get()).getActivationState() == ISLAND_SLEEPING;
     }
 
     void setKinematicPose(size_t node, const Matrix& pose) override {
         btTransform target;
         target.setFromOpenGLMatrix(pose.data());
-        actors[node].body->setWorldTransform(target);
+        requireBody(actors.at(node).body.get()).setWorldTransform(target);
     }
 
     void step() override {
@@ -561,7 +594,7 @@ struct InteractivePhysics::Backend::BulletWorld final : Backend {
 
     Matrix pose(size_t node) const override {
         Matrix result;
-        actors[node].body->getWorldTransform().getOpenGLMatrix(result.data());
+        requireBody(actors.at(node).body.get()).getWorldTransform().getOpenGLMatrix(result.data());
         return result;
     }
 };
@@ -589,6 +622,7 @@ bool InteractivePhysics::touching(size_t a, size_t b) {
         return false;
     auto *aFilter = x->getBroadphaseHandle();
     auto *bFilter = y->getBroadphaseHandle();
+    if (!aFilter || !bFilter) return false;
     if (!(aFilter->m_collisionFilterGroup & bFilter->m_collisionFilterMask) ||
         !(bFilter->m_collisionFilterGroup & aFilter->m_collisionFilterMask))
         return false;
@@ -606,7 +640,8 @@ bool InteractivePhysics::touching(size_t a, size_t b) {
 
 void InteractivePhysics::add(const Scene& scene, size_t node, int frame, bool dynamic,
                              const PhysicsCollider& collider) {
-    const auto& object = scene.objects[node];
+    if (node >= dynamicBodies.size()) throw std::runtime_error("Physics node outside the current run");
+    const auto& object = scene.objects.at(node);
     auto fail = [&](const char* reason) {
         throw std::runtime_error("Physics node " + object.name + ": " + reason);
     };
@@ -637,6 +672,7 @@ void InteractivePhysics::add(const Scene& scene, size_t node, int frame, bool dy
     Matrix initial = identityMatrix;
     for (int index = static_cast<int>(node); index >= 0; index = scene.objects[index].parent) {
         const auto& part = scene.objects[index];
+        part.validateParent(index);
         if ((!kinematic && !part.animation.empty()) || part.poses.size() > 1)
             fail("colliders need a fixed authored transform");
         initial = compose(scene.sequencePose(part, frame), initial);
@@ -695,7 +731,7 @@ void InteractivePhysics::followRuleBody(size_t node, size_t target, int axis, fl
     shiftRuleBody(node, axis, std::clamp(delta, -distance, distance), low, high);
 }
 
-void InteractivePhysics::resetRuleBody(size_t node) { backend->resetBody(node, *authoredDynamicPoses[node]); }
+void InteractivePhysics::resetRuleBody(size_t node) { backend->resetBody(node, authoredDynamicPoses.at(node).value()); }
 
 void InteractivePhysics::setRuleVelocity(size_t node, const Vector& velocity) { backend->setVelocity(node, velocity); }
 
@@ -705,7 +741,7 @@ bool InteractivePhysics::leftBounds(size_t node) const { return backend->leftBou
 void InteractivePhysics::addLoop(const Scene& scene, size_t node, const AnimationClip& clip, int blendMs) {
     const auto body = std::find_if(kinematicBodies.begin(), kinematicBodies.end(),
                                    [node](const auto& binding) { return binding.node == node; });
-    const auto& object = scene.objects[node];
+    const auto& object = scene.objects.at(node);
     if (body == kinematicBodies.end() || !body->handoff || !object.animation.empty() ||
         !clip.loop || clip.fromCurrent || clip.keys.size() < 2 || clip.keys.back().frame <= 0 || blendMs <= 0 ||
         std::any_of(clip.keys.begin(), clip.keys.end(), [](const auto& key) {
@@ -717,14 +753,14 @@ void InteractivePhysics::addLoop(const Scene& scene, size_t node, const Animatio
 }
 
 void InteractivePhysics::addContactHandoff(size_t source, size_t target) {
-    if (source == target || !dynamicBodies[source] || !loops.count(target))
+    if (source == target || !dynamicBodies.at(source) || !loops.count(target))
         throw std::runtime_error("Contact handoff needs a dynamic source and a looping target");
     backend->trackSolidContacts = true;
     contactHandoffs.emplace_back(source, target);
 }
 
 void InteractivePhysics::addAimOnSettle(size_t source, size_t target, int durationMs, int waitMs) {
-    if (source == target || !canRepose(source) || durationMs <= 0)
+    if (target >= dynamicBodies.size() || source == target || !canRepose(source) || durationMs <= 0)
         throw std::runtime_error("Aim on settle needs a dynamic box and a turn duration");
     const auto& binding = *dynamicBodies[source];
     if (!binding.localPush || binding.push[0] != 0 || binding.push[1] != 0 || binding.push[2] <= 0)
@@ -765,6 +801,7 @@ void InteractivePhysics::advanceAims() {
 bool InteractivePhysics::hasZeroTapImpulse(size_t node) const {
     // A switchable body can be released without an impulse. Only bodies
     // authored as dynamic have a starting pose in authoredDynamicPoses.
+    if (node >= dynamicBodies.size()) return false;
     const auto& binding = dynamicBodies[node];
     return authoredDynamicPoses[node] && binding && binding->push == Vector{} &&
            binding->spin == Vector{} && !aims.count(node);
@@ -773,7 +810,7 @@ bool InteractivePhysics::hasZeroTapImpulse(size_t node) const {
 void InteractivePhysics::push(size_t node, bool playing) {
     const auto aim = aims.find(node);
     if (aim != aims.end() && aim->second.start) return;
-    if (!dynamicBodies[node]) {
+    if (!dynamicBodies.at(node)) {
         const auto it = std::find_if(kinematicBodies.begin(), kinematicBodies.end(),
                                     [node](const auto& binding) { return binding.node == node; });
         if (it == kinematicBodies.end() || !it->handoff) return;
@@ -797,20 +834,28 @@ void InteractivePhysics::push(size_t node, bool playing) {
 
 bool InteractivePhysics::canRepose(size_t node) const {
     const auto aim = aims.find(node);
-    return dynamicBodies[node] && dynamicBodies[node]->editable &&
+    return backend->supportsRepose() && node < dynamicBodies.size() &&
+        dynamicBodies[node] && dynamicBodies[node]->editable &&
         (aim == aims.end() || !aim->second.start);
 }
 
 void InteractivePhysics::repose(size_t node, const Matrix& pose) {
+    if (!canRepose(node)) throw std::runtime_error("Cannot repose this body");
+    if (!std::all_of(pose.begin(), pose.end(), [](float v) { return std::isfinite(v); }))
+        throw std::runtime_error("Invalid body transform");
     auto& binding = *dynamicBodies[node];
+    Vector scales{};
     Matrix rigid = pose;
     for (int col = 0; col < 3; ++col) {
         const auto index = 4 * col;
         const float scale = std::hypot(pose[index], pose[index + 1], pose[index + 2]);
-        binding.scale[col] = scale;
+        if (!(scale > 0) || !std::isfinite(scale))
+            throw std::runtime_error("Invalid body scale");
+        scales[col] = scale;
         for (int row = 0; row < 3; ++row) rigid[index + row] /= scale;
     }
-    backend->repose(node, compose(rigid, inverseAffine(binding.initialRotation)), binding.scale);
+    backend->repose(node, compose(rigid, inverseAffine(binding.initialRotation)), scales);
+    binding.scale = scales;
 }
 
 bool InteractivePhysics::awake() const {
@@ -833,29 +878,38 @@ double InteractivePhysics::hingeAngleDegrees(size_t node) const {
 }
 
 double HingeMaterialDriver::blend(double angle) const {
+    if (angles[0] == angles[1]) throw std::runtime_error("Hinge angle range is empty");
     return std::clamp((angle - angles[0]) / (angles[1] - angles[0]), 0.0, 1.0);
 }
 
 void InteractivePhysics::startTake(const Scene& scene, int frame, const std::vector<Matrix>& offsets, const std::vector<size_t>& nodes,
                                        const std::map<std::string, HingeMaterialDriver>& drivers) {
     if (frame >= scene.end - scene.start) throw std::runtime_error("Start recording before the last frame");
-    take.emplace(Take{frame, scene.end - scene.start, {}});
-    takeFrame = frame;
-    takeDrivers = drivers;
-    for (const auto& [name, driver] : takeDrivers) {
+    if (nodes.empty()) throw std::runtime_error("Select a body to record");
+    Take next{frame, scene.end - scene.start, {}};
+    decltype(previousTakePoses) poses;
+    decltype(previousBlends) blends;
+    auto bindings = drivers;
+    for (const auto& [name, driver] : bindings) {
+        if (!driver.keys || driver.keys->empty()) throw std::runtime_error("Missing material driver keys: " + name);
         const auto blend = driver.blend(hingeAngleDegrees(driver.hinge));
-        previousBlends.emplace(name, blend);
-        take->materials[name].values.emplace(0, sampleMaterialKeys(*driver.keys,
+        blends.emplace(name, blend);
+        next.materials[name].values.emplace(0, sampleMaterialKeys(*driver.keys,
             driver.frames[0] + blend * (driver.frames[1]-driver.frames[0])));
     }
     for (const auto node : nodes) {
-        const auto& object = scene.objects[node];
+        const auto& object = scene.objects.at(node);
         if (object.skin || !object.animation.empty() || object.poses.size() > 1)
             throw std::runtime_error("Recording requires an unkeyed rigid actor");
-        const auto pose = compose(scene.sequencePose(object, frame), offsets[node]);
-        take->tracks.emplace_back(node, std::vector<Matrix>{pose});
-        previousTakePoses.push_back(pose);
+        const auto pose = compose(scene.sequencePose(object, frame), offsets.at(node));
+        next.tracks.emplace_back(node, std::vector<Matrix>{pose});
+        poses.push_back(pose);
     }
+    take = std::move(next);
+    takeFrame = frame;
+    previousBlends.swap(blends);
+    previousTakePoses.swap(poses);
+    takeDrivers.swap(bindings);
 }
 
 Matrix InteractivePhysics::dynamicModel(size_t node) const {

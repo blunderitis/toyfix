@@ -3,6 +3,7 @@
 #include "../third_party/fkYAML/node.hpp"
 #include "embed/eval.h"
 
+#include <array>
 #include <cmath>
 #include <algorithm>
 #include <fstream>
@@ -35,7 +36,20 @@ std::string readTextFile(const fs::path &path) {
     ProjectInput in(path, std::ios::binary);
     if (!in)
         throw std::runtime_error("Cannot open " + path.u8string());
-    return {std::istreambuf_iterator<char>(in), {}};
+    constexpr size_t maxTextBytes = 64 * 1024 * 1024;
+    std::array<char, 32768> chunk;
+    std::string text;
+    do {
+        in.read(chunk.data(), chunk.size());
+        const auto count = static_cast<size_t>(in.gcount());
+        if (count > maxTextBytes - text.size())
+            throw std::runtime_error("Project text exceeds 64 MiB: " + path.u8string());
+        text.append(chunk.data(), count);
+    } while (in);
+    if (in.bad() || !in.eof()) throw std::runtime_error("Cannot read " + path.u8string());
+    if (text.find('\0') != std::string::npos)
+        throw std::runtime_error("NUL byte in " + path.u8string());
+    return text;
 }
 
 namespace {
@@ -82,16 +96,21 @@ struct Datum {
     bool list = false, quoted = false;
     std::vector<Datum> items;
 };
-Datum datum(scm_val v, int depth) {
+// Shared Scheme sublists can expand many times when converted to a tree.
+struct DeclarationBudget {
+    size_t nodes = 1000000;
+    size_t textBytes = 16 * 1024 * 1024;
+};
+Datum datum(scm_val v, int depth, DeclarationBudget& budget) {
+    if (!budget.nodes) throw std::runtime_error("Too many declaration values");
+    --budget.nodes;
     Datum d;
     if (depth > 32)
         throw std::runtime_error("Declaration nesting too deep");
     if (scm_is_nil(v) || scm_is_pair(v)) {
         d.list = true;
         while (scm_is_pair(v)) {
-            if (d.items.size() > 1000000)
-                throw std::runtime_error("Declaration too long");
-            d.items.push_back(datum(scm_car(v), depth + 1));
+            d.items.push_back(datum(scm_car(v), depth + 1, budget));
             v = scm_cdr(v);
         }
         if (!scm_is_nil(v))
@@ -110,6 +129,9 @@ Datum datum(scm_val v, int depth) {
         d.text = v == SCM_TRUE ? "true" : "false";
     else
         throw std::runtime_error("Unsupported declaration value");
+    if (d.text.size() > budget.textBytes || d.text.find('\0') != std::string::npos)
+        throw std::runtime_error("Invalid or oversized declaration text");
+    budget.textBytes -= d.text.size();
     return d;
 }
 Datum readData(const fs::path &file) {
@@ -121,7 +143,8 @@ Datum readData(const fs::path &file) {
     scm_val value = SCM_VOID;
     if (!vm || pscm_eval(vm.get(), file.u8string().c_str(), text.c_str(), &value, &error) != PSCM_OK)
         throw std::runtime_error(file.u8string() + ": " + error.message);
-    auto data = datum(value, 0);
+    DeclarationBudget budget;
+    auto data = datum(value, 0, budget);
     if (!data.list)
         throw std::runtime_error("Expected a list in " + file.u8string());
     return data;
@@ -295,6 +318,8 @@ std::string encodeProjectAnimation(const std::string &yaml) {
             continue;
         }
         if (value.front() == '[') {
+            if (value.size() < 2 || value.back() != ']')
+                throw std::runtime_error("Incomplete animation value list");
             value = value.substr(1, value.size() - 2);
             std::replace(value.begin(), value.end(), ',', ' ');
             out << " (values " << value << ')';

@@ -3,7 +3,7 @@
 #include "node_names.hpp"
 #include "skin.hpp"
 
-#include "../third_party/stb_image.h"
+#include "image_data.hpp"
 #include "../third_party/ufbx.h"
 
 #include <algorithm>
@@ -65,7 +65,7 @@ struct Textures {
         if (!content.size) {
             ProjectInput input(textureFile(texture, source), std::ios::binary | std::ios::ate);
             const auto size = input.tellg();
-            if (size <= 0 || size > 128 * 1024 * 1024)
+            if (size <= 0 || size > maxImageBytes)
                 throw std::runtime_error("Cannot read FBX texture");
             bytes.resize(static_cast<size_t>(size));
             input.seekg(0);
@@ -73,12 +73,12 @@ struct Textures {
                 throw std::runtime_error("Cannot read FBX texture");
             content = {bytes.data(), bytes.size()};
         }
-        if (content.size > 128 * 1024 * 1024) throw std::runtime_error("FBX texture is too large");
+        if (content.size > maxImageBytes) throw std::runtime_error("FBX texture is too large");
         const auto* data = static_cast<const stbi_uc*>(content.data);
         const auto size = static_cast<int>(content.size);
         int w, h, channels;
         if (!stbi_info_from_memory(data, size, &w, &h, &channels) ||
-            w <= 0 || h <= 0 || static_cast<size_t>(w) * h > 32 * 1024 * 1024)
+            w <= 0 || h <= 0 || static_cast<size_t>(w) > maxImagePixels / size_t(h))
             throw std::runtime_error("Unsupported or oversized FBX texture: " + string(texture.name));
         std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(
             stbi_load_from_memory(data, size, &w, &h, &channels, 3), &stbi_image_free);
@@ -197,7 +197,10 @@ std::shared_ptr<Skin> skinWeights(const ufbx_skin_deformer& source) {
             throw std::runtime_error("Skin cluster has no bone");
         BindBone bone;
         bone.name = string(cluster->bone_node->name);
+        constexpr size_t maxBoneAncestors = 4096;
+        size_t depth = 0;
         for (auto *parent = cluster->bone_node->parent; parent; parent = parent->parent) {
+            if (++depth > maxBoneAncestors) throw std::runtime_error("FBX bone hierarchy too deep");
             auto it = ids.find(parent);
             if (it != ids.end()) {
                 bone.parent = it->second;
@@ -211,16 +214,26 @@ std::shared_ptr<Skin> skinWeights(const ufbx_skin_deformer& source) {
     for (size_t i = 0; i < source.vertices.count; ++i) {
         const auto vertex = source.vertices.data[i];
         if (!vertex.num_weights) continue;
+        if (vertex.weight_begin > source.weights.count ||
+            vertex.num_weights > source.weights.count - vertex.weight_begin)
+            throw std::runtime_error("Invalid FBX weight range");
         std::vector<SkinWeight> weights;
         double sum = 0;
         for (size_t j = 0; j < vertex.num_weights; ++j) {
             const auto weight = source.weights.data[vertex.weight_begin + j];
+            if (weight.cluster_index >= skin->bones || !std::isfinite(weight.weight))
+                throw std::runtime_error("Invalid FBX skin weight");
             if (weight.weight <= 0) continue;
-            weights.push_back({weight.cluster_index, static_cast<float>(weight.weight)});
             sum += weight.weight;
         }
-        if (weights.empty()) continue;
-        for (auto& weight : weights) weight.weight /= sum;
+        if (!std::isfinite(sum)) throw std::runtime_error("Invalid FBX skin weight sum");
+        if (sum == 0) continue;
+        // FBX weights may be relative. Normalize before narrowing to float.
+        for (size_t j = 0; j < vertex.num_weights; ++j) {
+            const auto weight = source.weights.data[vertex.weight_begin + j];
+            if (weight.weight > 0)
+                weights.push_back({weight.cluster_index, static_cast<float>(weight.weight / sum)});
+        }
         skin->weights.emplace(static_cast<unsigned>(i), std::move(weights));
     }
     return skin;
@@ -230,6 +243,7 @@ void sampleClips(const ufbx_scene& source, const std::vector<Rig>& rigs) {
     if (rigs.empty()) return;
     if (source.anim_stacks.count > 128) throw std::runtime_error("Too many FBX animation takes");
     const double fps = std::clamp(source.settings.frames_per_second, 1.0, 240.0);
+    if (!std::isfinite(fps)) throw std::runtime_error("Invalid FBX frame rate");
     std::set<std::string> names;
     size_t totalSamples = 0;
     for (const auto* stack : source.anim_stacks) {
@@ -255,8 +269,13 @@ void sampleClips(const ufbx_scene& source, const std::vector<Rig>& rigs) {
                                      ufbx_free_scene);
             if (!evaluated) throw fbxError(error);
             for (const auto& rig : rigs) {
-                const auto* node = evaluated->nodes.data[rig.node->typed_id];
-                const auto* skin = node->mesh->skin_deformers.data[0];
+                const auto id = rig.node->typed_id;
+                const auto* node = id < evaluated->nodes.count ? evaluated->nodes.data[id] : nullptr;
+                const auto* skin = node && node->mesh && node->mesh->skin_deformers.count
+                    ? node->mesh->skin_deformers.data[0] : nullptr;
+                if (!skin || skin->clusters.count != rig.skin->bones)
+                    throw std::runtime_error("FBX skin changed on " + string(rig.node->name) +
+                                             " in " + name + " at sample " + std::to_string(frame));
                 for (const auto* cluster : skin->clusters)
                     rig.skin->clips.back().transforms.push_back(matrix(
                         ufbx_matrix_mul(&rig.toLocal, &cluster->geometry_to_world)));

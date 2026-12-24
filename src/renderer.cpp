@@ -725,6 +725,10 @@ void Renderer::draw(int frame, Viewport view, RenderPass pass, const Navigation&
           const std::vector<std::pair<int, bool>>* secondarySelection,
           bool exporting, const SkinPoseOverride* skinOverride,
           const MaterialFrames* runMaterialFrames, bool applyPostprocess, bool renderInspectionView, bool showLocalAxes, const Light* lightPreview) const {
+    if (view.width <= 0 || view.height <= 0)
+        throw std::runtime_error("Cannot draw an empty viewport");
+    if (runLooks && runLooks->size() != scene.objects.size())
+        throw std::runtime_error("Interactive looks do not match the scene");
     const bool picking = pass == RenderPass::objectIds || pass == RenderPass::vertexDepth;
     auto visible = [&](size_t i) { return pass != RenderPass::isolatedSkin || (skinOverride && skinOverride->node == i); };
     const bool depthPicking = pass == RenderPass::vertexDepth;
@@ -832,7 +836,13 @@ void Renderer::draw(int frame, Viewport view, RenderPass pass, const Navigation&
                     auto value=properties.find(phongMaps[slot]);
                     if (value!=properties.end() && value->second.values[0]!=0) {
                         auto image=scene.images.find(static_cast<int>(value->second.values[0]));
-                        texture=image==scene.images.end() ? 0 : textures.at(image->second);
+                        if (image == scene.images.end()) texture = 0;
+                        else {
+                            const auto found = textures.find(image->second);
+                            if (found == textures.end())
+                                throw std::runtime_error("Missing Phong texture: " + image->second.u8string());
+                            texture = found->second;
+                        }
                     }
                     activeTexture(GL_TEXTURE0+slot);
                     glBindTexture(GL_TEXTURE_2D,texture);
@@ -860,7 +870,7 @@ void Renderer::draw(int frame, Viewport view, RenderPass pass, const Navigation&
         outlines[selected] = Outline{true, groupSelected};
         if (secondarySelection)
             for (const auto& [node, group] : *secondarySelection)
-                outlines[node] = Outline{false, group};
+                if (node >= 0 && size_t(node) < outlines.size()) outlines[node] = Outline{false, group};
 
         std::vector<int> activeNodes, secondaryNodes;
         for (size_t i = 0; i < scene.objects.size(); ++i) {

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ToyFix VERSION 0.8 LANGUAGES C CXX)
+project(ToyFix VERSION 0.9 LANGUAGES C CXX)
 
 set(TOYFIX_SDL_SOURCE "" CACHE PATH "Optional path to an SDL3 source checkout")
 if(TOYFIX_SDL_SOURCE)
@@ -32,9 +32,41 @@ else()
 endif()
 target_sources(toyfix PRIVATE
     src/main.cpp
+    src/editor_clips.cpp
+    src/editor_commands.cpp
+    src/editor_controls.cpp
+    src/editor_documents.cpp
+    src/editor_draw.cpp
+    src/editor_events.cpp
+    src/editor_fields.cpp
+    src/editor_geometry.cpp
+    src/editor_gestures.cpp
+    src/editor_keyboard.cpp
+    src/editor_keys.cpp
+    src/editor_materials.cpp
+    src/editor_menus.cpp
+    src/editor_navigation.cpp
+    src/editor_physics.cpp
+    src/editor_picking.cpp
+    src/editor_pointer.cpp
+    src/editor_project.cpp
+    src/editor_ragdoll.cpp
+    src/editor_recording.cpp
+    src/editor_selection.cpp
+    src/editor_session.cpp
+    src/editor_state.cpp
+    src/editor_support.cpp
+    src/editor_toolbar.cpp
+    src/editor_tools.cpp
+    src/editor_tracks.cpp
+    src/editor_transform.cpp)
+
+# Exercise the same domain code in the editor and the windowless tests.
+add_library(toyfix_core OBJECT
     src/viewport_edit.cpp
     src/command_line.cpp
     src/primitive.cpp
+    src/live_edit.cpp
     src/preview_state.cpp
     src/fbx_import.cpp
     src/interactive_physics.cpp
@@ -72,14 +104,20 @@ target_sources(toyfix PRIVATE
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(toyfix PRIVATE src/linux_scene_picker.cpp)
 endif()
-target_compile_features(toyfix PRIVATE cxx_std_17)
-target_include_directories(toyfix PRIVATE "${BULLET_PHYSICS_SOURCE_DIR}/src")
-target_link_libraries(toyfix PRIVATE bitgui::bitgui SDL3::SDL3 OpenGLES::GLES3 qu3e ReactPhysics3D::reactphysics3d
+target_compile_features(toyfix_core PUBLIC cxx_std_17)
+target_include_directories(toyfix_core PUBLIC "${BULLET_PHYSICS_SOURCE_DIR}/src")
+target_link_libraries(toyfix_core PUBLIC bitgui::bitgui SDL3::SDL3 OpenGLES::GLES3 qu3e ReactPhysics3D::reactphysics3d
     BulletDynamics BulletCollision LinearMath)
 add_subdirectory("../plague-scheme" plague-scheme EXCLUDE_FROM_ALL)
-target_sources(toyfix PRIVATE src/scheme_session.c src/project_language.cpp src/project_script.cpp src/behavior.cpp)
-target_link_libraries(toyfix PRIVATE plague_scheme_embed)
-target_compile_definitions(toyfix PRIVATE TOYFIX_WITH_SCHEME)
+target_sources(toyfix_core PRIVATE src/scheme_session.c src/project_language.cpp src/project_script.cpp src/behavior.cpp)
+target_link_libraries(toyfix_core PUBLIC plague_scheme_embed)
+target_compile_definitions(toyfix_core PUBLIC TOYFIX_WITH_SCHEME)
+target_link_libraries(toyfix PRIVATE toyfix_core)
+
+if(NOT ANDROID)
+    add_executable(toyfix_checks EXCLUDE_FROM_ALL tests/test_invariants.cpp)
+    target_link_libraries(toyfix_checks PRIVATE toyfix_core)
+endif()
 
 foreach(preset IN ITEMS ochre.mat slate.mat scanlines.mat scanlines.shader)
     configure_file("materials/${preset}" "materials/${preset}" COPYONLY)
@@ -110,9 +148,9 @@ if(WIN32)
     target_link_libraries(toyfix PRIVATE dbghelp shell32 ole32 uuid)
     if(MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
         if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
-            target_compile_options(toyfix PRIVATE -g -gcodeview)
+            target_compile_options(toyfix_core PUBLIC -g -gcodeview)
         else()
-            target_compile_options(toyfix PRIVATE /Zi)
+            target_compile_options(toyfix_core PUBLIC /Zi)
         endif()
         target_link_options(toyfix PRIVATE "LINKER:/DEBUG:FULL" "LINKER:/OPT:REF" "LINKER:/OPT:ICF")
     endif()

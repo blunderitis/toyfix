@@ -153,6 +153,10 @@ struct Object {
     }
     std::optional<bool> smoothShading; // Unset keeps the authored normals.
 
+    const Matrix& basePose(int frame) const {
+        return poses.empty() ? identityMatrix : poses.at(poses.size() == 1 ? 0 : frame);
+    }
+    void validateParent(size_t index) const;
     Matrix localPose(int frame) const;
 };
 

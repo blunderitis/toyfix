@@ -193,17 +193,30 @@ void writeSkins(const Scene& scene, std::ostream& out) {
     }
 }
 
+const SkinClip& checkedSkinClip(const Object& object, size_t index) {
+    if (!object.skin || index >= object.skin->clips.size())
+        throw std::runtime_error("Missing skeletal clip on " + object.name);
+    const auto& clip = object.skin->clips[index];
+    const auto bones = object.skin->bones;
+    if (!bones || clip.samples < 1 || !(clip.fps > 0) || !std::isfinite(clip.fps) ||
+        clip.transforms.size() / bones != size_t(clip.samples) || clip.transforms.size() % bones)
+        throw std::runtime_error("Invalid skeletal samples on " + object.name);
+    return clip;
+}
+
 std::vector<Matrix> skinPalette(const Object& object, int frame, double fps, const SkinPlacement* preview) {
+    if (!preview && object.skinPlacement) preview = &*object.skinPlacement;
+    const auto& clip = checkedSkinClip(object, preview ? preview->clip : 0);
     const auto& skin = *object.skin;
-    if (!preview && !object.skinPlacement) {
-        const auto& samples = skin.clips.front().transforms;
-        return {samples.begin(), samples.begin() + skin.bones};
-    }
-    const auto& place = preview ? *preview : *object.skinPlacement;
-    const auto& clip = skin.clips[place.clip];
+    if (!preview) return {clip.transforms.begin(), clip.transforms.begin() + skin.bones};
+    const auto& place = *preview;
+    if (place.firstSample < 0 || place.lastSample >= clip.samples || place.firstSample > place.lastSample ||
+        place.firstFrame > place.lastFrame || !(fps > 0) || !std::isfinite(fps))
+        throw std::runtime_error("Invalid skeletal placement on " + object.name);
     const int length = place.lastSample - place.firstSample + 1;
-    const int time = std::clamp(frame, place.firstFrame, place.lastFrame) - place.firstFrame;
-    const double sample = static_cast<double>(time) * clip.fps / fps;
+    const double time = double(std::clamp(frame, place.firstFrame, place.lastFrame)) - place.firstFrame;
+    const double sample = time * clip.fps / fps;
+    if (!std::isfinite(sample)) throw std::runtime_error("Invalid skeletal sample time");
     const double point = place.loop ? std::fmod(sample, length) : std::min(sample, double(length - 1));
     const int first = static_cast<int>(point);
     const int next = first + 1 < length ? first + 1 : (place.loop ? 0 : first);
@@ -229,7 +242,7 @@ void applySkinControls(const Scene& scene, size_t mesh, const std::vector<Matrix
         if (node == scene.objects.end()) continue;
         const auto local = compose(inverseMesh, world[node - scene.objects.begin()]);
         const auto delta = compose(local, control.inverseBind);
-        for (const auto bone : control.bones) palette[bone] = compose(delta, palette[bone]);
+        for (const auto bone : control.bones) palette.at(bone) = compose(delta, palette.at(bone));
     }
 }
 
@@ -241,7 +254,7 @@ void deformSkin(const Skin& skin, const std::vector<Matrix>& palette, std::vecto
         std::fill_n(vertex.position, 3, 0.0f);
         std::fill_n(vertex.normal, 3, 0.0f);
         for (const auto& weight : weights->second) {
-            const auto& m = palette[weight.bone];
+            const auto& m = palette.at(weight.bone);
             for (int axis = 0; axis < 3; ++axis) {
                 float position = m[12 + axis], normal = 0;
                 for (int col = 0; col < 3; ++col) {

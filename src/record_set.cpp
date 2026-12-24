@@ -1,3 +1,4 @@
+#include "project_archive.hpp"
 #include "project_input.hpp"
 #include "skin.hpp"
 #include "record_set.hpp"
@@ -66,7 +67,7 @@ void writeInteractiveSidecar(const fs::path& original, const fs::path& staged, c
     while (std::getline(in,line)) {
         const auto look = looks.find(++lineNumber);
         if (look != looks.end()) {
-            auto shader = (original.parent_path() / look->second).lexically_normal();
+            auto shader = projectAsset(original.parent_path(), look->second);
             if (copyShader) shader = copyShader(shader);
             const auto relative = shader.lexically_relative(staged.parent_path());
             if (relative.empty()) throw std::runtime_error("Cannot make Interactive shader path relative");

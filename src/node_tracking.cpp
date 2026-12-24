@@ -78,12 +78,15 @@ std::vector<int> Scene::poseOrder(const std::map<size_t, size_t>& interactiveLoo
 }
 
 std::vector<Matrix> Scene::worldPoses(int frame, const std::vector<Matrix>* localOffsets) const {
+    if (localOffsets && localOffsets->size() != objects.size())
+        throw std::runtime_error("Pose offsets do not match the scene");
     std::vector<Matrix> world(objects.size());
     auto evaluate = [&](int i) {
         const auto& o = objects[i];
+        o.validateParent(i);
         auto local = sequencePose(o, frame);
         if (previewKey && previewKey->first == i && previewKey->second.frame == frame) {
-            const auto& base = o.poses.empty() ? identityMatrix : o.poses[o.poses.size() == 1 ? 0 : frame];
+            const auto& base = o.basePose(frame);
             local = compose(base, animationMatrix(previewKey->second));
         }
         if (localOffsets) local = compose(local, (*localOffsets)[i]);

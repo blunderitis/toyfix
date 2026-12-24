@@ -174,6 +174,9 @@ InteractiveRun::InteractiveRun(const Renderer& renderer, fs::path scenePath, con
             if (!binding.play.empty()) {
                 const auto target = binding.target.empty() ? source : findNode(binding.target, false);
                 const auto bound = bindClip(renderer.scene,binding.play, target);
+                // Tap clips in a physics run must advance on F8 and recorded
+                // ticks, even when there are no scripted rules in the scene.
+                if (physics) fixedClipClock = true;
                 action.clip = bound.clip;
                 action.target = target;
             }
@@ -194,7 +197,10 @@ InteractiveRun::InteractiveRun(const Renderer& renderer, fs::path scenePath, con
             else rigid.push_back(findNode(name,false));
         }
         recordingCount=selected.size();
-        if (!rigid.empty()) physics->startTake(renderer.scene, frame, localOffsets, rigid, materialDrivers);
+        if (!rigid.empty()) {
+            if (!physics) throw std::runtime_error("Recording bodies requires an active physics world");
+            physics->startTake(renderer.scene, frame, localOffsets, rigid, materialDrivers);
+        }
     }
     scenePath += ".ragdoll";
     if (script) {
@@ -400,12 +406,13 @@ bool InteractiveRun::updateLookAt(const Scene& scene, int frame) {
 bool InteractiveRun::tick(const Scene& scene, int frame, bool playing, bool singleStep) {
     const bool clipsChanged = !fixedClipClock && !singleStep && advanceClips();
     std::function<bool(float)> afterStep;
-    if (rules || script) afterStep = [this,frame](float dt) {
+    if (fixedClipClock) afterStep = [this,frame](float dt) {
         simulationTime += std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(dt));
         if (rules) {
             const bool changed = rules->step(dt);
             return advanceClips() || changed;
         }
+        if (!script) return advanceClips(frame);
         const auto due = scriptTimers.advance(dt);
         const bool changed = advanceClips(frame);
         for (const auto& name : due) script->event({"timer", name}, *this, frame);
@@ -427,6 +434,8 @@ bool InteractiveRun::tick(const Scene& scene, int frame, bool playing, bool sing
         return updateLookAt(scene, physics && physics->animationFrame() ?
                             static_cast<int>(*physics->animationFrame()) : frame);
     };
+    if (!physics && (ragdoll || !armed.empty() || !materialDrivers.empty()))
+        throw std::runtime_error("This interaction requires an active physics world");
     if (!armed.empty()) {
         afterStep = [&, events = std::move(afterStep)](float dt) {
             bool changed = events && events(dt);
@@ -475,6 +484,8 @@ int bakeRagdollMovie(Scene& movie, const Renderer& renderer, const fs::path& pat
     const auto rig = std::find_if(movie.objects.begin(), movie.objects.end(), [&](const Object& o) {
         return o.matchesSidecarName(simulation.ragdollNodeName());
     });
+    if (rig == movie.objects.end() || !rig->skin)
+        throw std::runtime_error("Missing skinned ragdoll target in movie");
     const auto node = static_cast<size_t>(rig - movie.objects.begin());
     const int frames = scene.end - scene.start + 1;
     auto skin = std::make_shared<Skin>(*rig->skin);

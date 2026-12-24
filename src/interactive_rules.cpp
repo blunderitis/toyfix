@@ -220,9 +220,27 @@ void InteractiveRules::clearInput() {
 }
 
 bool InteractiveRules::step(float elapsed) {
+    // Rules can observe earlier writes in this tick. Restore values in place
+    // because compiled conditions and HUD fields hold pointers into the map.
+    std::vector<std::pair<int*, int>> previous;
+    previous.reserve(values.size());
+    for (auto& [name, value] : values) previous.emplace_back(&value, value);
+    auto previousTimers = timers;
+    auto previousHud = hudParts;
+    auto previousRule = lastRule;
     seconds = elapsed;
-    expired = timers.advance(elapsed);
-    const bool changed = evaluate();
+    bool changed;
+    try {
+        expired = timers.advance(elapsed);
+        changed = evaluate();
+    } catch (...) {
+        for (auto [target, value] : previous) *target = value;
+        timers = std::move(previousTimers);
+        hudParts = std::move(previousHud);
+        lastRule = std::move(previousRule);
+        clearInput();
+        throw;
+    }
     for (auto& [key, input] : inputs) input.pressed = false;
     return changed;
 }

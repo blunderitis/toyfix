@@ -1,5 +1,9 @@
 """Local MCP tools for controlling ToyFix over stdio."""
 import argparse
+import base64
+import struct
+import tempfile
+import zlib
 import json
 import math
 import os
@@ -34,8 +38,68 @@ NUMBER = {"type": "number"}
 FRAME = {"type": "integer"}
 VECTOR3 = {"type": "array", "items": NUMBER, "minItems": 3, "maxItems": 3}
 MATERIAL_VALUE = {"type": "array", "items": NUMBER, "minItems": 1, "maxItems": 4}
+VERTEX_IDS = {"type":"array", "items":{"type":"integer","minimum":0,"maximum":4294967295}, "minItems":1}
+SPLINE_BAKE = {"spline":TEXT, "target":TEXT, "start":FRAME, "end":FRAME,
+               "track_location":{"type":"boolean"}, "track_rotation":{"type":"boolean"}}
+CAPTURES = ("capture_viewport", "capture_render")
 TOOLS = {
     entry["name"]: entry for entry in (
+        tool("capture_viewport", "Return the current window including HUD as a PNG image. Optionally write a new PNG file.",
+             {"output":TEXT}, optional=("output",)),
+        tool("capture_render", "Return a clean movie-camera PNG preview at the playhead, fitted to the window. Optionally write a new PNG file.",
+             {"output":TEXT}, optional=("output",)),
+        tool("undo", "Undo one editor history entry, including viewport edits."),
+        tool("redo", "Redo one editor history entry."),
+        tool("new_scene", "Start an untitled empty project. Refuses to discard unsaved changes."),
+        tool("rename_node", "Rename a node, preserving project bindings.", {"name":TEXT, "new_name":TEXT}),
+        tool("add_empty", "Add an empty node at the local origin and select it.", {"name":TEXT, "parent":TEXT}, optional=("parent",)),
+        tool("set_parent", "Parent a node, preserving its world pose at the playhead. Use clear_parent to detach.",
+             {"name":TEXT, "parent":TEXT}),
+        tool("set_light", "Update the specified light properties. RGB is in [0,1], spot angle in degrees.",
+             {"name":TEXT, "color":VECTOR3, "intensity":NUMBER, "spot_degrees":NUMBER,
+              "area_width":NUMBER, "area_height":NUMBER}, optional=("color","intensity","spot_degrees","area_width","area_height")),
+        tool("set_dimensions", "Set absolute scaled mesh dimensions along local XYZ by changing node scale. Use zero for a flat axis.",
+             {"name":TEXT, "dimensions":VECTOR3}),
+        tool("set_smooth_shading", "Use smooth or flat shading on a mesh.", {"name":TEXT, "smooth":{"type":"boolean"}}),
+        tool("set_postprocessing", "Compile and enable a postprocessing shader or pass null to clear it.", {"path":OPTIONAL_TEXT}),
+        tool("get_mesh_geometry", "Read unique local vertices with IDs, and face vertex IDs in batch/corner order.",
+             {"name":TEXT}, read_only=True),
+        tool("get_mesh_uvs", "Read each batch's UV corners in get_corner_uv order with their vertex IDs.",
+             {"name":TEXT}, read_only=True),
+        tool("select_vertices", "Enter vertex mode and replace the vertex selection. Pass [] to clear.",
+             {"name":TEXT,"vertices":dict(VERTEX_IDS,minItems=0)}),
+        tool("leave_vertex_mode", "Return to object mode without changing geometry."),
+        tool("transform_vertices", "Scale and rotate XYZ in degrees about the local centroid, then translate. Omit IDs for the live selection.",
+             {"name":TEXT,"vertices":VERTEX_IDS,"position":VECTOR3,"rotation":VECTOR3,"scale":VECTOR3},
+             optional=("vertices","position","rotation","scale")),
+        tool("set_vertex_positions", "Set local XYZ for each listed vertex ID in order, preserving face corners and UVs.",
+             {"name":TEXT,"vertices":VERTEX_IDS,"positions":{"type":"array","items":VECTOR3,"minItems":1}}),
+        tool("get_spline_points", "Read ordered child names and local coordinates of a spline.", {"name":TEXT}, read_only=True),
+        tool("set_spline_point", "Move a spline point by zero-based index to local XYZ.", {"name":TEXT,"index":FRAME,"position":VECTOR3}),
+        tool("add_spline_point", "Append a child point at spline-local XYZ.", {"name":TEXT,"point_name":TEXT,"position":VECTOR3}),
+        tool("preview_spline", "Preview a bake without creating a clip. Use capture_viewport and end_spline_preview.", SPLINE_BAKE),
+        tool("end_spline_preview", "Leave spline preview without baking."),
+        tool("get_take", "List recorded nodes, materials and duration. Supply a zero-based sample for parent-space 4x4 transforms in column-major order.",
+             {"name":TEXT, "sample":FRAME}, read_only=True, optional=("sample",)),
+        tool("get_pose_keys", "Read a transform clip's local keys, interpolation and channels.", {"clip":TEXT}, read_only=True),
+        tool("remove_pose_key", "Remove a transform key by zero-based local frame. The first key is required.", {"clip":TEXT,"frame":FRAME}),
+        tool("move_pose_key", "Retime a transform key within its neighbors, in zero-based local frames.",
+             {"clip":TEXT,"frame":FRAME,"to":FRAME}),
+        tool("set_key_interpolation", "Set the outgoing interpolation at a zero-based local frame.",
+             {"clip":TEXT,"frame":FRAME,"interpolation":{"type":"string","enum":["linear","smooth","hold"]}}),
+        tool("remove_placement", "Remove a placed strip by get_state index, keeping its library item.", {"index":FRAME}),
+        tool("set_render_range", "Set the inclusive absolute movie frame range for export.", {"start":FRAME,"end":FRAME}),
+        tool("get_physics_world", "Inspect effective engine and simulation speed.", read_only=True),
+        tool("set_simulation_speed", "Set simulation speed multiplier, above 0 and at most 1.", {"speed":NUMBER}),
+        tool("start_interactive", "Start Interactive at the first movie frame. Optionally record a take and/or start paused.",
+             {"record":{"type":"boolean"},"paused":{"type":"boolean"}}, optional=("record","paused")),
+        tool("pause_interactive", "Pause or resume the active simulation.", {"paused":{"type":"boolean"}}),
+        tool("restart_interactive", "Restart from the first frame. Explicitly acknowledge discarding any recorded samples.",
+             {"discard_recording":{"type":"boolean"}}, optional=("discard_recording",)),
+        tool("step_interactive", "Advance a paused run by 1 to 240 fixed physics ticks.", {"steps":FRAME}, optional=("steps",)),
+        tool("tap_node", "Trigger an Interactive press and release on a named node.", {"name":TEXT}),
+        tool("stop_interactive", "Exit Interactive. For a recording explicitly choose keep or discard. Keeping adds a take to the library.",
+             {"recording":{"type":"string","enum":["keep","discard"]}}, optional=("recording",)),
         tool("list_windows", "List live ToyFix windows, with window IDs and the scene each has open.",
              read_only=True),
         tool("attach_window", "Choose which already open ToyFix window this Codex session controls.",
@@ -82,6 +146,8 @@ TOOLS = {
              {"node": TEXT, "target": OPTIONAL_TEXT}),
         tool("get_shader_info", "Inspect a mesh's assigned shader, passes, texture sources at the playhead and Interactive looks.", {"name": TEXT}, read_only=True),
         tool("get_behavior", "Inspect declared triggers, actions and tracking for a node.", {"name":TEXT}, read_only=True),
+        tool("set_body_properties", "Set only the specified properties on all selected physics bodies as one undoable edit. Returns scene state.",
+             {"friction": NUMBER, "bounce": NUMBER, "density": NUMBER}, optional=("friction","bounce","density")),
         tool("get_body", "Inspect a mesh's effective rigid body settings.", {"name":TEXT}, read_only=True),
         tool("set_body", "Set a mesh's rigid body and collision primitive. Box size is XYZ; round shapes use radius and cylinder height. Starting velocity (units/s) and angular_velocity (radians/s) use world axes. World XYZ linear_factor and angular_factor range from 0 (locked) to 1 (free). extra_box takes local size XYZ then offset XYZ, or [] to remove. Omitted motion, factors and extra box are preserved.",
              {"name":TEXT,"body":{"type":"string","enum":["none","static","dynamic","kinematic","switchable"]},
@@ -92,7 +158,7 @@ TOOLS = {
         tool("add_spline", "Create and select an editor spline through ordered world-space control points.",
              {"name": TEXT, "points": {"type":"array","minItems":2,"items":VECTOR3}}),
         tool("bake_spline", "Place an editable one-key-per-frame pose clip on a target node over an inclusive absolute frame range.",
-             {"spline":TEXT, "target":TEXT, "start":FRAME, "end":FRAME, "track_location":{"type":"boolean"}, "track_rotation":{"type":"boolean"}}),
+             SPLINE_BAKE),
         tool("add_primitive", "Create and select a root primitive. Supply a parent name to create a child at its local origin. Dimensions are local X/Y/Z extents. Plane and Disc use X/Z.",
              {"kind": {"type": "string", "enum": ["Plane", "Box", "Cylinder", "Torus", "Disc"]},
               "dimensions": VECTOR3, "parent": TEXT}, optional=("parent",)),
@@ -116,6 +182,10 @@ TOOLS = {
              optional=("preset","center","visible","vertices","origins","intersections")),
         tool("get_transform", "Inspect parent-space position, XYZ rotation in degrees, scale, scaled local mesh size and any read-only reason at the movie playhead.",
              {"name": TEXT}, read_only=True),
+        tool("set_vertex_pivot", "Set the orbit pivot without reframing, or move a static mesh origin without moving geometry. Supply vertex IDs or omit to use the current vertex selection. Multiple vertices use their centroid. Save explicitly.",
+             {"name": TEXT, "target": {"type":"string", "enum":["orbit","origin"]},
+              "vertices":VERTEX_IDS},
+             optional=("vertices",)),
         tool("transform_selection", "Transform two or more selected objects together. Scale by positive XYZ factors, rotate in XYZ degrees around their mean world origin, then translate by a world-space position offset. Returns scene state. Save explicitly.",
              {"position": VECTOR3, "rotation": VECTOR3, "scale": VECTOR3},
              optional=("position", "rotation", "scale")),
@@ -170,8 +240,8 @@ TOOLS = {
         tool("set_view", "Set preview pan and zoom. Positive x/y shifts right/up. A zoom of 1 is the default framing.",
              {"x": {"type": "number"}, "y": {"type": "number"},
               "zoom": {"type": "number", "minimum": 0.2, "maximum": 20}}),
-        tool("render_video", "Export the open scene's saved timeline and shaders to an MP4 file with FFmpeg. Replaces an existing output.",
-             {"output": TEXT}),
+        tool("render_video", "Export MP4 via FFmpeg, replacing an existing output. Defaults to the saved movie. Set live to export current unsaved edits from a temporary snapshot.",
+             {"output":TEXT,"live":{"type":"boolean"}}, optional=("live",)),
     )
 }
 
@@ -198,8 +268,12 @@ def validate(name, arguments):
                 valid = spec["minimum"] <= value <= spec["maximum"]
         elif expected == "array" and spec["items"]["type"] == "string":
             valid = isinstance(value,list) and all(isinstance(v,str) and v and not any(c in v for c in "\0\r\n") for v in value)
+        elif expected == "array" and spec["items"]["type"] == "integer":
+            item = spec["items"]
+            valid = isinstance(value, list) and len(value) >= spec["minItems"] and all(
+                type(v) is int and item["minimum"] <= v <= item["maximum"] for v in value)
         elif spec.get("items") == VECTOR3:
-            valid = (isinstance(value, list) and 2 <= len(value) <= 0xffffff
+            valid = (isinstance(value, list) and spec["minItems"] <= len(value) <= 0xffffff
                      and all(isinstance(point, list) and len(point) == 3
                              and all(type(v) in (float, int) and abs(v) <= 1e30 and math.isfinite(v)
                                      for v in point) for point in value))
@@ -223,6 +297,20 @@ def validate(name, arguments):
             valid = value in spec["enum"]
         if not valid:
             raise ValueError(f"Invalid value for {key}")
+
+
+def encode_capture(pixels, width, height):
+    # GLES rows start at the bottom. The window alpha channel is not a mask.
+    if len(pixels) != width * height * 4:
+        raise RuntimeError("Incomplete frame capture")
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+    rgba = bytearray(pixels)
+    rgba[3::4] = b"\xff" * (width * height)
+    stride = width * 4
+    rows = b"".join(b"\0" + rgba[i:i+stride] for i in range(len(rgba)-stride, -1, -stride))
+    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows, 3)) + chunk(b"IEND", b"")
 
 
 class ToyFix:
@@ -291,12 +379,12 @@ class ToyFix:
 
     def open(self, scene):
         if self.target(replace_stale=True):
-            return self.request("open_scene", str(scene))
+            return self.request("new_scene") if scene is None else self.request("open_scene", str(scene))
         if not self.executable.is_file():
             raise FileNotFoundError(f"Build ToyFix first. Executable missing: {self.executable}")
         ident = uuid.uuid4().hex
         process = subprocess.Popen(
-            [str(self.executable), str(scene), "--live-id", ident],
+            [str(self.executable), *([str(scene)] if scene else []), "--live-id", ident],
             cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
@@ -310,8 +398,95 @@ class ToyFix:
             time.sleep(0.05)
         raise RuntimeError("ToyFix did not register its window before the startup timeout")
 
+    def capture(self, name, output):
+        target = self.target()
+        if not target:
+            raise RuntimeError("Open a ToyFix window first")
+        ident = uuid.uuid4().hex
+        raw = self.directory / target / (ident + ".rgba")
+        try:
+            result = self.request(name, ident)
+            png = encode_capture(raw.read_bytes(), result["width"], result["height"])
+        finally:
+            raw.unlink(missing_ok=True)
+        if output:
+            path = local_path(output, ".png")
+            with path.open("xb") as file:
+                file.write(png)
+            result["output"] = str(path)
+        result["png"] = base64.b64encode(png).decode("ascii")
+        return result
+
     def call(self, name, args):
         validate(name, args)
+        if name in CAPTURES:
+            return self.capture(name, args.get("output"))
+        if name == "new_scene":
+            return self.open(None)
+        if name in {"undo","redo","leave_vertex_mode","get_physics_world","end_spline_preview"}:
+            return self.request(name)
+        if name in {"tap_node","get_mesh_geometry","get_mesh_uvs","get_spline_points"}:
+            return self.request(name, args["name"])
+        if name in {"add_empty","rename_node","set_parent"}:
+            return self.request(name, " ".join(quoted_token(args[key]) for key in TOOLS[name]["inputSchema"]["properties"] if key in args))
+        if name in {"set_dimensions","set_spline_point","add_spline_point","set_smooth_shading"}:
+            fields = [quoted_token(args["name"])]
+            if "point_name" in args:
+                fields.append(quoted_token(args["point_name"]))
+            if "index" in args:
+                fields.append(str(args["index"]))
+            if "smooth" in args:
+                fields.append(str(int(args["smooth"])))
+            else:
+                fields.extend(map(str, args.get("dimensions", args.get("position"))))
+            return self.request(name, " ".join(fields))
+        if name == "set_light":
+            if len(args) == 1:
+                raise ValueError("Specify a light property")
+            fields = [quoted_token(args["name"])]
+            for key, value in args.items():
+                if key != "name":
+                    fields.extend([key, *map(str, value if isinstance(value, list) else [value])])
+            return self.request(name, " ".join(fields))
+        if name == "set_postprocessing":
+            return self.request(name, str((ROOT / args["path"]).resolve(strict=True)) if args["path"] else "")
+        if name in {"select_vertices","transform_vertices","set_vertex_positions"}:
+            ids = args.get("vertices", [])
+            if len(set(ids)) != len(ids):
+                raise ValueError("Repeated vertex ID")
+            fields = [quoted_token(args["name"]), str(len(ids)), *map(str, ids)]
+            if name == "transform_vertices":
+                if not args.keys() & {"position","rotation","scale"}:
+                    raise ValueError("Specify a vertex transform")
+                for key in ("position","rotation","scale"):
+                    fields.extend(map(str, args.get(key, [1 if key=="scale" else 0]*3)))
+            if name == "set_vertex_positions":
+                if len(ids) != len(args["positions"]):
+                    raise ValueError("Supply one position per vertex")
+                fields.extend(str(x) for xyz in args["positions"] for x in xyz)
+            return self.request(name, " ".join(fields))
+        if name == "get_take":
+            if args.get("sample",0) < 0:
+                raise ValueError("Sample must be nonnegative")
+            return self.request(name, f'{quoted_token(args["name"])} {args.get("sample", -1)}')
+        if name in {"get_pose_keys","remove_pose_key","move_pose_key","set_key_interpolation"}:
+            fields = [quoted_token(args["clip"])]
+            fields.extend(str(args[k]) for k in ("frame","to","interpolation") if k in args)
+            return self.request(name, " ".join(fields))
+        if name == "remove_placement":
+            return self.request(name, str(args["index"]))
+        if name == "set_render_range":
+            return self.request(name, f'{args["start"]} {args["end"]}')
+        if name == "set_simulation_speed":
+            return self.request(name, str(args["speed"]))
+        if name == "start_interactive":
+            return self.request(name, f'{int(args.get("record",False))} {int(args.get("paused",False))}')
+        if name in {"pause_interactive","restart_interactive"}:
+            return self.request(name, str(int(args.get("paused",args.get("discard_recording",False)))))
+        if name == "step_interactive":
+            return self.request(name, str(args.get("steps",1)))
+        if name == "stop_interactive":
+            return self.request(name, args.get("recording",""))
         if name == "list_windows":
             return {"windows": list(self.windows().values())}
         if name == "attach_window":
@@ -373,6 +548,10 @@ class ToyFix:
             return self.request(name, f'{quoted_token(args["node"])} {quoted_token(args["target"] or "")}')
         if name in {"get_body", "get_behavior", "get_shader_info"}:
             return self.request(name, quoted_token(args["name"]))
+        if name == "set_body_properties":
+            if not args:
+                raise ValueError("Specify friction, bounce or density")
+            return self.request(name, " ".join(f"{key} {value}" for key, value in args.items()))
         if name == "set_body":
             shape = ["box", "sphere", "capsule", "cylinder", "plane"].index(args["shape"])
             fields = [quoted_token(args["name"]), args["body"], shape, *args["size"], int("push" in args),
@@ -399,7 +578,7 @@ class ToyFix:
         if name == "add_spline":
             points=args["points"]
             return self.request(name, " ".join([quoted_token(args["name"]),str(len(points)),*(str(v) for p in points for v in p)]))
-        if name == "bake_spline":
+        if name in {"bake_spline","preview_spline"}:
             return self.request(name, " ".join([quoted_token(args["spline"]),quoted_token(args["target"]),str(args["start"]),str(args["end"]),str(int(args["track_location"])),str(int(args["track_rotation"]))]))
         if name == "duplicate_mesh":
             return self.request(name, " ".join(map(str, args["offset"])))
@@ -476,6 +655,8 @@ class ToyFix:
                 else:
                     tokens.append(str(int(value)) if isinstance(value, bool) else value)
             return self.request(name, " ".join(tokens))
+        if name == "set_vertex_pivot":
+            return self.request(name, " ".join([quoted_token(args["name"]), args["target"], *map(str,args.get("vertices", []))]))
         if name == "apply_transform":
             return self.request(name, f'{quoted_token(args["name"])} {args["part"]}')
         if name in {"get_transform", "set_transform", "transform_selection"}:
@@ -553,13 +734,23 @@ class ToyFix:
             return self.request(name, str(args["frame"]))
         state = self.request("get_state")
         output = local_path(args["output"], ".mp4")
+        if args.get("live"):
+            with tempfile.TemporaryDirectory(prefix="toyfix-render-") as directory:
+                snapshot = self.request("collect_project", directory)
+                self.export(snapshot["scene"], output)
+        else:
+            if not state["scene"]:
+                raise ValueError("Save the project or use live=true to export a temporary snapshot")
+            self.export(state["scene"], output)
+        return {"output":str(output), "scene":state["scene"]}
+
+    def export(self, scene, output):
         encoded = subprocess.run(
-            [sys.executable, str(ROOT / "render_video.py"), str(self.executable), state["scene"], str(output)],
+            [sys.executable, str(ROOT / "render_video.py"), str(self.executable), scene, str(output)],
             cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         if encoded.returncode:
             raise RuntimeError(encoded.stderr.decode("utf-8", errors="replace").strip() or "Video export failed")
-        return {"output": str(output), "scene": state["scene"]}
 
 
 def local_path(value, extension, must_exist=False):
@@ -602,7 +793,11 @@ def dispatch(app, message):
             result = app.call(name, params.get("arguments", {}))
         except (OSError, ValueError, RuntimeError) as error:
             return {"isError": True, "content": [{"type": "text", "text": str(error)}]}
-        return {"structuredContent": result, "content": [{"type": "text", "text": json.dumps(result)}]}
+        content = []
+        if name in CAPTURES:
+            content.append({"type":"image","mimeType":"image/png","data":result.pop("png")})
+        content.append({"type":"text","text":json.dumps(result)})
+        return {"structuredContent": result, "content": content}
     raise RpcError(-32601, "Method not found")
 
 

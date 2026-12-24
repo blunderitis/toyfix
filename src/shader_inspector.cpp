@@ -39,7 +39,10 @@ std::string textureSlotLabel(const Material& material, const std::string& slot) 
 
 std::string describeShader(const Scene& scene, const Object& mesh, int frame, const fs::path& directory) {
     if (mesh.batches.empty()) throw std::runtime_error("Select a mesh to inspect its shader");
-    const auto* material = mesh.material.empty() ? nullptr : &scene.materials.at(mesh.material);
+    const auto match = scene.materials.find(mesh.material);
+    if (!mesh.material.empty() && match == scene.materials.end())
+        throw std::runtime_error("Missing material: " + mesh.material);
+    const auto* material = mesh.material.empty() ? nullptr : &match->second;
     const auto& effect = material ? material->shader : mesh.shader;
     const auto& path = material ? material->shaderPath : mesh.shaderPath;
     const auto properties = material ? material->sampleForSceneFrame(frame) : MaterialProperties{};
@@ -56,8 +59,9 @@ std::string describeShader(const Scene& scene, const Object& mesh, int frame, co
         const auto it = properties.find(slot);
         if (it == properties.end() || it->second.values[0] == 0) return fallback;
         const int id = int(it->second.values[0]);
+        const auto image = scene.images.find(id);
         std::string source = id < 0 ? "None" : "Image " + std::to_string(id) + " / " +
-                             asset(scene.images.at(id), directory);
+            (image == scene.images.end() ? "missing" : asset(image->second, directory));
         return source + " (override, default: " + fallback + ")";
     };
     if (!effect) {

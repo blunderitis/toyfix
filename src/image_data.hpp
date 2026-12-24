@@ -8,6 +8,10 @@
 #include <stdexcept>
 #include <vector>
 
+// Match the embedded FBX texture limits for standalone images and recovery.
+inline constexpr size_t maxImageBytes = 128 * 1024 * 1024;
+inline constexpr size_t maxImagePixels = 32 * 1024 * 1024;
+
 struct DecodedImage {
     int width = 0, height = 0;
     bool binaryPpm = false;
@@ -21,7 +25,7 @@ inline DecodedImage decodeImage(const std::filesystem::path& path, int limit = s
     if (!in) throw std::runtime_error("Cannot open image: " + path.u8string());
     in.seekg(0, std::ios::end);
     const auto size = in.tellg();
-    if (size <= 0 || size > std::numeric_limits<int>::max())
+    if (size <= 0 || size > std::streamoff(maxImageBytes))
         throw std::runtime_error("Invalid image file size: " + path.u8string());
     const int count = static_cast<int>(size);
     std::vector<stbi_uc> bytes(count);
@@ -31,7 +35,8 @@ inline DecodedImage decodeImage(const std::filesystem::path& path, int limit = s
     DecodedImage image;
     image.binaryPpm = count >= 2 && bytes[0] == 'P' && bytes[1] == '6';
     if (!stbi_info_from_memory(bytes.data(), count, &image.width, &image.height, nullptr) ||
-        image.width > limit || image.height > limit)
+        image.width <= 0 || image.height <= 0 || image.width > limit || image.height > limit ||
+        size_t(image.width) > maxImagePixels / size_t(image.height))
         throw std::runtime_error("Invalid or oversized image: " + path.u8string());
     image.pixels.reset(stbi_load_from_memory(bytes.data(), count, &image.width, &image.height, nullptr, STBI_rgb_alpha));
     if (!image.pixels) throw std::runtime_error("Cannot decode image: " + path.u8string());

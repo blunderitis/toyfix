@@ -191,6 +191,7 @@ std::optional<MeshPoint> gridHit(const EditorGrid& grid, const Camera& camera, V
 }
 
 Matrix selectionPivot(const std::vector<int>& nodes, const std::vector<Matrix>& world) {
+    if (nodes.empty()) throw std::runtime_error("Select a node to transform");
     Matrix pivot = identityMatrix;
     for (int i = 12; i < 15; ++i) {
         double sum = 0;
@@ -301,7 +302,7 @@ void MoveSnapDrag::begin(const Scene& scene, size_t edited, const std::vector<Ma
 
     // Offsets are in parent space, mesh space, or the pose key's base space.
     const auto& node = scene.objects[edited];
-    const auto& base = node.poses.empty() ? identityMatrix : node.poses[node.poses.size()==1 ? 0 : frame];
+    const auto& base = node.basePose(frame);
     basis = selection ? world[edited] : group || node.parent < 0 ? identityMatrix : world[node.parent];
     if (group) origin = MeshPoint{group->pivot[12],group->pivot[13],group->pivot[14]};
     if (pose) basis = compose(basis,base);
@@ -501,7 +502,7 @@ Matrix NodeTransform::updated(const Matrix& base, const AnimationKey& next) cons
     return pose;
 }
 
-bool applyMeshTransform(Scene& scene, int index, int frame, TransformPart part) {
+bool applyMeshTransform(Scene& scene, int index, int frame, TransformPart part, MeshPoint origin) {
     auto& node = scene.objects.at(index);
     if (node.batches.empty() || node.skin)
         throw std::runtime_error("Apply Transform needs a mesh without skinning");
@@ -513,8 +514,17 @@ bool applyMeshTransform(Scene& scene, int index, int frame, TransformPart part) 
     // retained * baked == base. Work on the basis directly to avoid an
     // Euler round trip and cancellation between large translations.
     const auto& scale = current.values.scale;
-    const bool location = part == TransformPart::location || part == TransformPart::all;
-    if (part == TransformPart::location) {
+    const bool location = part == TransformPart::location || part == TransformPart::all || part == TransformPart::origin;
+    if (part == TransformPart::origin) {
+        // Move the pivot by a local vector and subtract that same vector
+        // from the mesh and direct children. Keep the original basis exact.
+        const auto position = pointIn(base,origin);
+        for (int i = 0; i < 3; ++i) {
+            if (!std::isfinite(position[i])) throw std::runtime_error("Origin exceeds the numeric range");
+            retained[12+i] = position[i];
+            baked[12+i] = -origin[i];
+        }
+    } else if (part == TransformPart::location) {
         const auto inverse = inverseAffine(base);
         std::fill_n(retained.begin()+12,3,0.f);
         for (int i = 0; i < 3; ++i) baked[12+i] = -inverse[12+i];
@@ -581,7 +591,7 @@ bool applyMeshTransform(Scene& scene, int index, int frame, TransformPart part) 
                     throw std::runtime_error("Mesh transform exceeds the numeric range");
             }
             std::copy(position.begin(),position.end(),v.position);
-            setRenderNormal(v,normal);
+            if (part != TransformPart::origin) setRenderNormal(v,normal);
         }
     }
     node.poses.assign(1,retained);
@@ -638,30 +648,65 @@ void transformNode(Scene& scene, const std::string& name, char mode, char axis, 
 }
 
 void clearParentAtFrame(Scene& scene, int node, int frame) {
-    auto& child = scene.objects.at(node);
-    if (child.parent < 0) throw std::runtime_error("This object is already at the root");
-    if (isSplinePoint(scene,node)) throw std::runtime_error("A point belongs to its spline");
-    // Freeze the parent's contribution at the playhead. Keep the child's own
-    // animation, samples and tracking live instead of baking a new track.
+    if (scene.objects.at(node).parent < 0) throw std::runtime_error("This object is already at the root");
+    setParentAtFrame(scene,node,-1,frame);
+}
+
+int setParentAtFrame(Scene& scene, int node, int parent, int frame) {
+    if (parent < -1) throw std::runtime_error("Invalid parent");
     const auto world = scene.worldPoses(frame);
-    const auto& parent = world.at(child.parent);
-    auto poses = child.poses;
-    if (poses.empty()) poses.push_back(identityMatrix);
-    for (auto& pose : poses) pose = compose(parent,pose);
-    const auto previous = std::exchange(child.parent,-1);
-    poses.swap(child.poses);
+    if (isSplinePoint(scene,node)) throw std::runtime_error("A point belongs to its spline");
+    if (parent >= 0 && scene.objects.at(parent).spline)
+        throw std::runtime_error("Use Add spline point to extend a spline");
+    for (int i = parent; i >= 0; i = scene.objects.at(i).parent)
+        if (i == node) throw std::runtime_error("Parenting would create a cycle");
+    const auto before = world.at(node);
+    const int old = scene.objects.at(node).parent;
+    if (parent == old) return node;
+    // Freeze the two parents' relative transform at the playhead. Keep
+    // the child's own animation, samples and tracking live.
+    Matrix offset = old < 0 ? identityMatrix : world.at(old);
+    if (parent >= 0) offset = compose(inverseAffine(world.at(parent)),offset);
+    auto next = scene.objects;
+    auto& child = next[node];
+    if (child.poses.empty()) child.poses.push_back(identityMatrix);
+    for (auto& pose : child.poses) pose = compose(offset,pose);
+    child.parent = parent;
+    // The file format and the fast world-pose path require parents first.
+    // Move the entire subtree as a stable group and remap index-based links.
+    if (parent > node) {
+        std::vector<bool> moving(next.size());
+        for (size_t i = 0; i < next.size(); ++i)
+            moving[i] = int(i) == node || (next[i].parent >= 0 && moving[next[i].parent]);
+        std::vector<int> remap(next.size());
+        std::vector<Object> ordered;
+        ordered.reserve(next.size());
+        for (bool group : {false,true})
+            for (size_t i = 0; i < next.size(); ++i) if (moving[i] == group) {
+                remap[i] = int(ordered.size());
+                ordered.push_back(std::move(next[i]));
+            }
+        for (auto& o : ordered) {
+            for (int* link : {&o.parent,&o.tracking.lookAt,&o.tracking.follow})
+                if (*link >= 0) *link = remap.at(*link);
+            if (o.tap) o.tap->target = remap.at(o.tap->target);
+        }
+        node = remap[node];
+        next.swap(ordered);
+    }
+    scene.objects.swap(next);
     try {
         const auto after = scene.worldPoses(frame).at(node);
         constexpr float relativePoseTolerance = 1e-4f;
         for (size_t i = 0; i < after.size(); ++i)
             if (!std::isfinite(after[i]) ||
-                std::abs(after[i]-world[node][i]) > relativePoseTolerance * std::max(1.f,std::abs(world[node][i])))
-                throw std::runtime_error("A timeline override prevents keeping this pose. Clear the parent outside the take.");
+                std::abs(after[i]-before[i]) > relativePoseTolerance * std::max(1.f,std::abs(before[i])))
+                throw std::runtime_error("A timeline override prevents keeping this pose. Change the parent outside the take.");
     } catch (...) {
-        child.parent = previous;
-        poses.swap(child.poses);
+        scene.objects.swap(next);
         throw;
     }
+    return node;
 }
 
 Object duplicateMesh(const Scene& scene, int node, int frame, const BodySettings* body) {

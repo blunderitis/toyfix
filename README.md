@@ -11,7 +11,7 @@ See the [development roadmap](docs/roadmap.html) for the planned native scene cr
 
 ## Releases and license
 
-[Download ToyFix 0.8 for Linux or Windows](https://github.com/blunderitis/toyfix/releases/tag/v0.8).
+[Download ToyFix 0.9 for Linux or Windows](https://github.com/blunderitis/toyfix/releases/tag/v0.9).
 ToyFix's original software is
 [MIT licensed](LICENSE). Third-party software, fonts, artwork, meshes and other
 assets retain their respective terms. See [third-party notices](THIRD_PARTY_NOTICES.md).
@@ -196,7 +196,7 @@ open with their baked world-space geometry. In Blender, connect an Image Texture
 Base Color to export it. Untextured materials use their viewport diffuse color.
 Phong uses scene lights when present and a camera-relative fallback otherwise.
 
-- In Select mode, click a visible mesh to select it. Double-click the bottom Orbit button or press **Alt+1** to enter Select. The title bar shows the mesh and its shader.
+- Pick is active at startup. Tap the Orbit button once or press **Alt+1** to return to Pick.
 - Press **F1** or choose **Project → Help** to open the [online ToyFix guide](https://toyfix.org/guide/) in your browser. Internet access is required.
 - Press **Shift+F1** or choose **Project → Recent messages** to review the last 12 distinct warnings and tips for this open project. **Esc** returns to the editor. The list resets when you open another project.
 - Press **F2** to rename the selected node in the upper-left callout. **Enter**
@@ -215,11 +215,11 @@ Phong uses scene lights when present and a camera-relative fallback otherwise.
   paused when you reopen it. Moving or resizing the window marks the project
   dirty and stays outside undo history. Window bounds and snapping are stored
   in the scene file. Discard leaves the saved files untouched.
-- Clicking a mesh in a hierarchy selects its outermost group and outlines the
-  group in red. Use the navigator to pick individual children. Clicking adds a node
-  or makes an already selected node active. Click the active node to
-  remove it. When several nodes are selected, all outlines are cyan and only
-  the active node glows. Red indicates a group selected on its own.
+- Click or tap a visible mesh to select it directly, even inside an imported
+  hierarchy. Use **Shift+click** or the multiple selection toggle to add or
+  remove individual meshes. To select a whole group, open the scene navigator
+  with **Ctrl+F**, choose the parent and press **Enter**. A single group has a
+  red outline. Multiple selections have cyan outlines and the active node glows.
 - Press **F** to center the view and set the orbit and zoom pivot at the selected node's world-space origin. With
   several nodes selected, the pivot is the centroid of their origins. With
   nothing selected, **F** frames the whole scene.
@@ -279,6 +279,13 @@ Press **O**, then **S**, to toggle smooth or flat shading on a selected mesh.
 
 ### Vertex editing
 
+**Ctrl+click** a vertex to orbit around it without moving the view. **Ctrl+Shift+click**
+sets the mesh origin there while keeping the mesh and its children in place.
+Neither gesture changes your selection. To use the average of selected vertices,
+press **F** or tap **Focus** for the orbit pivot, or press **O**, then **O**
+or choose **Object → Set Origin** for the mesh origin. Moving the origin uses
+the same safeguards as Apply Transform for physics, skinning and animation.
+
 Select a mesh and press **Tab**. Skinned meshes open in their bind pose. Return to Object mode to see the animation deform the edited shape. Click or tap a vertex to select it alone. Turn on multiple selection (**Alt+3**) or hold
 **Shift** while clicking to add or remove individual vertices. Press **A** to select all. Use **M** and **S** with numeric
 entry or a left drag. In **Window**, drag the AA slider to a supported sample count.
@@ -305,6 +312,13 @@ one unit apart with quarter-unit subdivisions. The grid stays out of exports.
   drag. The closest eligible target wins. Save to keep the settings per project.
 
 ### Editing physics
+
+Keep the physics menu open and tap another compatible mesh to switch targets.
+**Tab** and **Shift+Tab** cycle through compatible meshes. Use **Multi** in
+the menu header, **Alt+3**, or Shift+click to add or remove targets. A dash
+marks differing values. For example, setting Bounce updates all selected
+bodies while preserving their individual friction and density. **Ctrl+Z**
+undoes the change for the whole selection.
 
 Select a mesh and click or tap its **Physics** label, choose **Physics > Body settings**, or press **O**, then **B**. Choose **static** for a floor, **kinematic** for a platform that follows animation, or **dynamic** for a crate. New boxes fit the mesh around its local origin. Click the collider outline or choose **Dimensions** to resize it. **Properties** holds friction, bounce, and density. For a dynamic body, **Push** sets the velocity change when the object is activated in Interactive mode. If a tap does nothing, check **Physics > Push**. With **Push 0**, a tap adds no linear velocity. Try setting X to 1.5 and testing again.
 
@@ -504,13 +518,32 @@ On Linux, use `python3` and the absolute path to your checkout. If Codex cannot
 find Python on PATH, use the absolute Python executable path. For a custom
 ToyFix build, pass `--app /path/to/toyfix` after the script path.
 
-The server exposes `list_windows`, `attach_window`, `open_scene`, `get_state`, `set_frame`, `set_playing`,
-`save_scene`, `select_mesh`, `add_rectangle`, `add_mesh`, `remove_mesh`, `rotate_node`, `assign_shader`, `focus_view`, `orbit_view`, `set_view`, `reset_view`, and `render_video`. It accepts
-paths relative to the repository or absolute paths. Mesh additions and removals
-update the live viewport without reopening the scene. Use
-`add_mesh` to bring a named mesh and its textures in from another ToyFix scene,
-or `add_rectangle` to create a new panel. `assign_shader` updates the selected mesh. Pass a null shader path to restore Phong. Use `save_scene` to persist edits. Video
-export uses FFmpeg and may need a longer Codex tool timeout. You can set it
+Use `list_windows` and `attach_window` to choose a project. With one window open,
+the server selects it automatically. Start with `get_state` or `new_scene`.
+Paths can be absolute or relative to the repository. The server advertises
+the current commands and argument schemas through MCP `tools/list`.
+
+- `capture_viewport` returns the live window with its HUD. `capture_render`
+  returns a clean movie-camera preview fitted to the window. Both return
+  PNG images and accept an optional new output path.
+- `get_mesh_geometry` lists vertex IDs, local coordinates and faces.
+  `get_mesh_uvs` lists corners in the same order. Edit IDs directly with
+  `set_vertex_positions` or `transform_vertices`. Use `undo` and `redo`
+  to step through editor history.
+- `get_pose_keys` reports zero-based local frames. Use `move_pose_key`,
+  `remove_pose_key` and `set_key_interpolation` to edit the clip.
+  Movie placements and `set_render_range` use absolute frames.
+- For a reproducible Bullet3 run, call `start_interactive` with `record`
+  and `paused` true. Use `tap_node` and `step_interactive` to advance the
+  action. Each tick is 1/60 of a simulation second. Inspect `get_state`
+  for positions and the recorded frame count. Call `stop_interactive`
+  with `recording` set to `keep` or `discard`. Inspect the returned
+  `kept_take` name with `get_take`, then use `place_clip` with a null node.
+- Use `save_scene_as` for a new project and `save_scene` for later edits.
+  `render_video` exports the saved movie by default. Pass `live` as true to
+  export a temporary snapshot including unsaved edits.
+
+Video export uses FFmpeg and may need a longer Codex tool timeout. You can set it
 with the following entry in Codex's `config.toml` instead of using the CLI.
 
 ```toml

@@ -31,6 +31,11 @@ and give each common task one clear workflow. Keyboard controls and MCP tools
 can expose the same operation. Extend existing workflows when a proposed feature
 overlaps one.
 
+Expose every operation that inspects or changes scene content through live MCP.
+Share the editor operation and its validation, undo history and redraw behavior
+with keyboard, mouse and touch. Pure UI preferences may stay local. Verify new
+tools through the live server, including failure cases and observable results.
+
 ## Animation terminology
 
 Use these terms consistently in the UI, tooltips, MCP descriptions and docs.

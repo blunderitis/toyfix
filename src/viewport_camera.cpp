@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 
 namespace {
 using Point = std::array<float, 3>;
@@ -85,12 +86,18 @@ void visitWorldGeometry(const Scene& scene, size_t node, const std::vector<Matri
 
 Camera navigationBase(const Scene& scene, int frame, const std::vector<Matrix>* poses = nullptr) {
     const int node = scene.inspectionCameraNode();
-    if (node < 0) return scene.cameras[frame];
+    if (node < 0) return scene.cameras.at(frame);
     const Matrix world = poses ? poses->at(node) : scene.worldPoses(frame).at(node);
     return {inverseAffine(world), scene.objects[node].projectionAt(frame)};
 }
 
 Camera applyNavigation(Camera camera, const Navigation& nav, float aspectRatio);
+
+constexpr float orthoFocusDepth = 4;
+constexpr float orthoCoverage = .85f;
+float perspectiveFocusDepth(float narrow) {
+    return 1.15f * std::hypot(1.0f,narrow);
+}
 
 }
 
@@ -144,6 +151,42 @@ bool focusView(const Scene& scene, int frame, int node, bool frameTarget, Naviga
         }
     }
     return true;
+}
+
+ViewFocus vertexFocus(const Scene& scene, int frame, int node, const Point& local,
+                      Navigation& nav, float aspect) {
+    const auto world = scene.worldPoses(frame);
+    ViewFocus focus{"",transformPoint(world.at(node),local),1,true};
+    // An inspected camera already stores the view in its pose. Its orbit
+    // center is editor-only state, so choosing it must never move the camera.
+    if (scene.inspectionCameraNode() >= 0) return focus;
+    const auto camera = previewCamera(scene,frame,nav,aspect,&world);
+    const auto eye = transformPoint(camera.view,focus.point);
+    const auto& p = camera.projection;
+    const float depth = -eye[2];
+    if (!(depth > 0)) throw std::runtime_error("Choose a pivot in front of the viewport");
+    // Invert the framed branch of applyNavigation. Keep the existing angles
+    // and reproduce both the pivot's off-center projection and its eye depth.
+    const auto& lens = scene.cameras.at(frame).projection;
+    const float ratio = aspect > 0 ? float(scene.width)/scene.height/aspect : 1;
+    const float narrow = std::max(std::abs(lens[0]*ratio),std::abs(lens[5]));
+    auto next = nav;
+    if (p[15] == 1) {
+        focus.radius = depth / orthoFocusDepth;
+        next.zoom = std::abs(p[5]/lens[5]) * focus.radius * narrow / orthoCoverage;
+        next.x = p[0]*eye[0] + p[12];
+        next.y = p[5]*eye[1] + p[13];
+    } else {
+        focus.radius = depth * nav.zoom / perspectiveFocusDepth(narrow);
+        next.x = p[0]*eye[0]/depth - p[8];
+        next.y = p[5]*eye[1]/depth - p[9];
+    }
+    if (!std::isfinite(next.x) || !std::isfinite(next.y) || !(next.zoom > 0) || !std::isfinite(next.zoom) ||
+        !(focus.radius > 0) || !std::isfinite(focus.radius))
+        throw std::runtime_error("Vertex is outside the viewport's numeric range");
+    next.focus = focus;
+    nav = next;
+    return focus;
 }
 
 bool frameSceneExtents(const Scene& scene, int frame, Navigation& nav,
@@ -211,6 +254,20 @@ bool frameSceneExtents(const Scene& scene, int frame, Navigation& nav,
     next.zoom = low;
     next.x = fitted.x;
     next.y = fitted.y;
+    // A wide scene can fit the screen in X/Y only after every vertex has
+    // passed the far plane. Keep the last view and the authored lens intact.
+    const auto camera = applyNavigation(base, next, float(scene.width) / scene.height / aspect);
+    const auto clip = compose(camera.projection, camera.view);
+    bool beyondNear = false, beforeFar = false;
+    for (const auto& point : points) {
+        const float z = transformPoint(clip, point)[2];
+        const float w = clip[3] * point[0] + clip[7] * point[1] + clip[11] * point[2] + clip[15];
+        beyondNear |= z >= -w;
+        beforeFar |= z <= w;
+        if (beyondNear && beforeFar) break;
+    }
+    if (!beyondNear || !beforeFar)
+        throw std::runtime_error("Scene outside camera depth range | Select a part and press F to focus");
     nav = std::move(next);
     return true;
 }
@@ -241,9 +298,9 @@ Camera applyNavigation(Camera camera, const Navigation& nav, float aspectRatio) 
         // Orthographic object size is independent of camera distance.
         float scale = nav.zoom;
         if (framed) {
-            target = {0, 0, -4 * nav.focus->radius};
+            target = {0, 0, -orthoFocusDepth * nav.focus->radius};
             projection[12] = projection[13] = 0;
-            scale *= 0.85f / (nav.focus->radius * narrow);
+            scale *= orthoCoverage / (nav.focus->radius * narrow);
         }
         auto framing = translation({nav.x,nav.y,0});
         framing[0] = framing[5] = scale;
@@ -252,7 +309,7 @@ Camera applyNavigation(Camera camera, const Navigation& nav, float aspectRatio) 
         // Dolly along the optical axis. Pan is in normalized screen units
         // at the pivot depth, including any correction for a shifted lens.
         if (framed)
-            target = {0, 0, -1.15f * nav.focus->radius * std::hypot(1.0f,narrow)};
+            target = {0, 0, -nav.focus->radius * perspectiveFocusDepth(narrow)};
         const float distance = target[2] < 0 ? -target[2] : 1.0f;
         const float depth = distance / nav.zoom;
         target[2] = target[2] < 0 ? -depth : target[2] + (distance - depth);

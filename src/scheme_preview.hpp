@@ -90,10 +90,16 @@ private:
                 diagnostic_ = "Scheme: could not read script";
                 return;
             }
-            source.resize(65537);
+            // Read one extra byte so a complete prefix never replaces the live script.
+            constexpr size_t sourceLimit = 64 * 1024;
+            source.resize(sourceLimit + 1);
             input.read(source.data(), static_cast<std::streamsize>(source.size()));
             source.resize(static_cast<size_t>(input.gcount()));
-            if (input.bad()) {
+            if (source.size() > sourceLimit) {
+                diagnostic_ = "Scheme: script exceeds 64 KiB";
+                return;
+            }
+            if (input.bad() || !input.eof()) {
                 diagnostic_ = "Scheme: could not read script";
                 return;
             }

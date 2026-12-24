@@ -21,6 +21,27 @@ using bitgui::createTimelineMoveCursor;
 using bitgui::timelineInset;
 using bitgui::frameRulerHeight;
 
+// BitGUI sizes the stack. Each draw, drag or click also checks the rows
+// still available in the active ToyFix model after a selection change.
+struct TrackRows {
+    int first, count;
+
+    TrackRows(int height, int scroll, size_t total) {
+        first = std::clamp(scroll, 0, static_cast<int>(total));
+        count = std::min(int(total) - first, capacity(height));
+    }
+    static int capacity(int height) {
+        return height < timelineHeight ? 0 : (height - timelineHeight) / keyTrackHeight;
+    }
+    bool visible(int row) const { return row >= 0 && row < count; }
+    std::optional<int> hit(int bar, int y) const {
+        if (y >= bar) return {};
+        const int row = keyTrackRowAt(bar, y);
+        if (!visible(row)) return {};
+        return first + row;
+    }
+};
+
 using KeySelection = std::set<std::pair<int, int>>;
 
 struct MaterialKeySelection {

@@ -1,3 +1,4 @@
+#include "project_archive.hpp"
 #include "project_input.hpp"
 #include "material_files.hpp"
 #include "scene_files.hpp"
@@ -55,7 +56,7 @@ void loadAssignments(Renderer& renderer, const fs::path& file, bool strict) {
         auto it = std::find_if(objects.begin(), objects.end(),
                                [&](const Object& object) { return object.name == name; });
         if (it == objects.end() || !it->material.empty()) continue;
-        try { renderer.assign(*it, (file.parent_path() / fs::u8path(path)).lexically_normal()); }
+        try { renderer.assign(*it, projectAsset(file.parent_path(), fs::u8path(path))); }
         catch (const std::exception& error) {
             if (strict) throw;
             std::cerr << path << ": " << error.what() << '\n';
@@ -125,10 +126,12 @@ public:
         if (!lock.acquired()) throw std::runtime_error("Cannot lock project for saving: " + scene.u8string());
     }
 
+#ifndef _WIN32
     ~SaveJournal() {
         std::error_code ec;
         fs::remove(lockPath,ec);
     }
+#endif
 
     void begin(const std::string& id, const std::vector<BundleFile>& files) {
         const auto temporary = fs::path(files.back().staged) += ".tmp";

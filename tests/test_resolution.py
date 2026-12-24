@@ -45,6 +45,144 @@ class LiveProjectTest(unittest.TestCase):
                 shutil.rmtree(app.directory / ident, ignore_errors=True)
 
 
+class LiveAuthoringTest(LiveProjectTest):
+    def test_geometry_and_parenting(self):
+        with self.tracking_shot() as (app, path):
+            def call(tool, **kw):
+                return app.call(tool, kw)
+            self.assertEqual(call("new_scene")["scene"], "")
+            name = call("add_primitive", kind="Box", dimensions=[1, 1, 1])["selected_node"]
+            call("rename_node", name=name, new_name="Cab")
+            call("set_dimensions", name="Cab", dimensions=[2, 1, 1])
+            self.assertEqual(call("get_transform", name="Cab")["size"], [2, 1, 1])
+            call("add_empty", name="Child", parent="Cab")
+            call("add_empty", name="Root")
+            call("set_transform", name="Root", position=[2, 0, 0])
+            call("set_parent", name="Cab", parent="Root")
+            with self.assertRaisesRegex(RuntimeError, "cycle"):
+                call("set_parent", name="Root", parent="Child")
+            with self.assertRaisesRegex(RuntimeError, "Save"):
+                call("new_scene")
+            call("set_smooth_shading", name="Cab", smooth=True)
+            data = call("get_mesh_geometry", name="Cab")
+            self.assertTrue(data["smooth"])
+            self.assertEqual(len(data["vertices"]), 8)
+            self.assertEqual(len(data["batches"][0]["faces"]), 6)
+            uv = call("get_mesh_uvs", name="Cab")
+            self.assertEqual(len(uv["batches"][0]["corners"]), 24)
+            call("select_vertices", name="Cab", vertices=[0, 1])
+            with self.assertRaisesRegex(RuntimeError, "Unknown vertex"):
+                call("transform_vertices", name="Cab", vertices=[0, 200], position=[1, 0, 0])
+            call("transform_vertices", name="Cab", position=[0, 1, 0], rotation=[0, 90, 0], scale=[1, 1, 2])
+            moved = call("get_mesh_geometry", name="Cab")
+            self.assertAlmostEqual(moved["vertices"][0]["position"][0], -1.5)
+            self.assertEqual(moved["vertices"][0]["position"][1], .5)
+            call("undo")
+            self.assertEqual(call("get_mesh_geometry", name="Cab"), data)
+            call("redo")
+            self.assertEqual(call("get_mesh_geometry", name="Cab"), moved)
+            call("set_vertex_positions", name="Cab", vertices=[1, 0], positions=[[0, 1, 0], [1, 0, 0]])
+            self.assertEqual(call("get_mesh_uvs", name="Cab"), uv)
+            call("leave_vertex_mode")
+            call("add_light", name="Light", kind="point", x=1, y=4, z=2, red=1, green=1, blue=1,
+                 intensity=1, spot_degrees=45, area_width=1, area_height=1)
+            call("set_light", name="Light", color=[1, 0, 0], intensity=3)
+            call("set_postprocessing", path=str(ROOT / "examples/looks/notebook.shader"))
+            call("set_postprocessing", path=None)
+            saved = str(path.parent / "Test.toyfix")
+            call("save_scene_as", path=saved)
+            opened = call("open_scene", path=saved)
+            nodes = {m["name"]: m for m in opened["meshes"]}
+            self.assertEqual(nodes["Cab"]["parent"], "Root")
+            self.assertEqual(nodes["Child"]["world_position"], [0, 0, 0])
+            self.assertEqual(nodes["Light"]["light"]["intensity"], 3)
+            self.assertEqual(call("get_mesh_geometry", name="Cab")["vertices"][0]["position"], [1, 0, 0])
+
+    def test_timeline_and_captures(self):
+        with self.tracking_shot() as (app, path):
+            def call(tool, **kw):
+                return app.call(tool, kw)
+            call("new_scene")
+            node = call("add_primitive", kind="Box", dimensions=[1, 1, 1])["selected_node"]
+            call("create_clip", name="Jump")
+            for frame in [0, 4, 8]:
+                call("key_clip_pose", clip="Jump", frame=frame, translate=[0, frame, 0],
+                     rotate=[0, 0, 0], scale=[1, 1, 1])
+            call("set_key_interpolation", clip="Jump", frame=0, interpolation="hold")
+            with self.assertRaisesRegex(RuntimeError, "order"):
+                call("move_pose_key", clip="Jump", frame=4, to=8)
+            call("move_pose_key", clip="Jump", frame=4, to=5)
+            call("remove_pose_key", clip="Jump", frame=8)
+            call("close_clip")
+            call("place_clip", clip="Jump", node=node, frame=1)
+            self.assertFalse(call("remove_placement", index=0)["strips"])
+            call("set_render_range", start=2, end=20)
+            call("add_spline", name="Path", points=[[0, 0, 0], [1, 0, 0]])
+            call("add_spline_point", name="Path", point_name="Finish", position=[3, 0, 0])
+            call("set_spline_point", name="Path", index=1, position=[2, 1, 0])
+            self.assertEqual(call("get_spline_points", name="Path")["points"][1]["position"], [2, 1, 0])
+            args = dict(spline="Path", target=node, start=2, end=20, track_location=True, track_rotation=True)
+            self.assertTrue(call("preview_spline", **args)["spline_preview"])
+            self.assertTrue(call("capture_viewport")["png"].startswith("iVBOR"))
+            call("end_spline_preview")
+            call("bake_spline", **args)
+            call("add_camera", name="Shot")
+            self.assertTrue(call("capture_render")["png"].startswith("iVBOR"))
+            saved = str(path.parent / "Shot.toyfix")
+            call("save_scene_as", path=saved)
+            self.assertEqual(call("open_scene", path=saved)["render_end"], 20)
+            keys = call("get_pose_keys", clip="Jump")["keys"]
+            self.assertEqual([k["frame"] for k in keys], [0, 5])
+            self.assertEqual(keys[0]["interpolation"], "hold")
+
+    def test_paused_recording(self):
+        with self.tracking_shot() as (app, path):
+            def call(tool, **kw):
+                return app.call(tool, kw)
+            call("new_scene")
+            box = call("add_primitive", kind="Box", dimensions=[1, 1, 1])["selected_node"]
+            call("set_transform", name=box, position=[0, 3, 0])
+            call("set_body", name=box, body="dynamic", shape="box", size=[1, 1, 1], push=[1, 0, 0])
+            actor = call("add_primitive", kind="Box", dimensions=[.5, .5, .5])["selected_node"]
+            call("create_clip", name="Recoil")
+            call("key_clip_pose", clip="Recoil", frame=12, translate=[1, 0, 0], rotate=[0, 0, 0], scale=[1, 1, 1])
+            call("close_clip")
+            call("set_tap_clip", name=actor, target=actor, clip="Recoil")
+            call("set_simulation_speed", speed=.5)
+            self.assertEqual(call("get_physics_world")["speed"], .5)
+            call("start_interactive", record=True, paused=True)
+            call("tap_node", name=box)
+            call("tap_node", name=actor)
+            state = call("step_interactive", steps=12)
+            self.assertGreater(state["meshes"][1]["world_position"][0], .1)
+            self.assertLess(state["meshes"][1]["world_position"][0], 1)
+            self.assertTrue(state["paused"])
+            self.assertGreater(state["recorded_frames"], 1)
+            self.assertLess(state["meshes"][0]["world_position"][1], 3)
+            with self.assertRaisesRegex(RuntimeError, "discard"):
+                call("restart_interactive")
+            with self.assertRaisesRegex(RuntimeError, "discard"):
+                call("stop_interactive")
+            self.assertTrue(call("restart_interactive", discard_recording=True)["paused"])
+            call("step_interactive", steps=32)
+            kept = call("stop_interactive", recording="keep")
+            self.assertFalse(kept["interactive"])
+            self.assertIn(kept["kept_take"], kept["clip_library"])
+            sample = call("get_take", name=kept["kept_take"], sample=1)
+            self.assertGreater(sample["samples"], 1)
+            self.assertIn(box, [node["name"] for node in sample["nodes"]])
+            self.assertEqual(len(sample["nodes"][0]["matrix"]), 16)
+            with self.assertRaisesRegex(RuntimeError, "outside"):
+                call("get_take", name=kept["kept_take"], sample=sample["samples"])
+            placed = call("place_clip", clip=kept["kept_take"], node=None, frame=1)
+            self.assertTrue(placed["strips"])
+            call("remove_placement", index=0)
+            call("start_interactive", record=True, paused=True)
+            self.assertFalse(call("pause_interactive", paused=False)["paused"])
+            call("pause_interactive", paused=True)
+            self.assertEqual(call("stop_interactive", recording="discard")["clip_library"], kept["clip_library"])
+
+
 class AnimationSourceTest(LiveProjectTest):
     def test_recorded_pose_and_material_have_independent_sources(self):
         with self.tracking_shot() as (app, scene):
@@ -84,6 +222,51 @@ class AnimationSourceTest(LiveProjectTest):
 
 
 class CameraNavigationTest(LiveProjectTest):
+    def test_vertex_pivot_preserves_view_and_origin_preserves_children(self):
+        with self.tracking_shot() as (app, scene):
+            project = scene.parent / "Pivot.toyfix"
+            shutil.copyfile(ROOT / "examples" / "empty.toyfix", project)
+            app.call("open_scene", {"path": str(project)})
+            box = dict(kind="Box", dimensions=[1, 1, 1])
+            node = app.call("add_primitive", box)["selected_node"]
+            app.call("set_transform", dict(name=node, position=[.5, 0, 0], rotation=[0, 0, 90], scale=[2, 1, 1]))
+            child = app.call("add_primitive", dict(box, parent=node))["selected_node"]
+            app.call("set_transform", dict(name=child, position=[1, 0, 0]))
+            app.call("focus_view", dict(name=node))
+            app.call("orbit_view", dict(yaw=20, pitch=10))
+            app.call("set_view", dict(x=.3, y=-.2, zoom=1.3))
+
+            def camera(name):
+                app.call("add_camera", dict(name=name))
+                return app.call("get_transform", dict(name=name))
+
+            def near(actual, expected):
+                for a, b in zip(actual, expected):
+                    self.assertAlmostEqual(a, b, places=4)
+
+            before = camera("Before")
+            args = dict(name=node, vertices=[5, 6])
+            pivot = app.call("set_vertex_pivot", dict(args, target="orbit"))
+            near(pivot["orbit_pivot"], [0, 0, .5])
+            after = camera("After")
+            for part in ("position", "rotation", "scale"):
+                near(after[part], before[part])
+            app.call("inspect_camera", dict(name="After"))
+            app.call("set_vertex_pivot", dict(args, target="orbit"))
+            self.assertEqual(app.call("get_transform", dict(name="After")), after)
+            app.call("inspect_camera", dict(name=None))
+            with self.assertRaisesRegex(RuntimeError, "Unknown vertex"):
+                app.call("set_vertex_pivot", dict(name=node, target="origin", vertices=[1, 999]))
+            result = app.call("set_vertex_pivot", dict(args, target="origin"))
+            poses = {m["name"]: m["world_position"] for m in result["meshes"]}
+            near(poses[node], [0, 0, .5])
+            near(poses[child], [.5, 2, 0])
+            app.call("save_scene", {})
+            opened = app.call("open_scene", dict(path=str(project)))
+            near(opened["orbit_pivot"], [0, 0, .5])
+            corner = app.call("set_vertex_pivot", dict(name=node, target="orbit", vertices=[6]))
+            near(corner["orbit_pivot"], [0, 1, .5])
+
     def test_deletion_preserves_view_with_anonymous_and_named_pivots(self):
         with self.tracking_shot() as (app, scene):
             project = scene.parent / "Delete.toyfix"
@@ -178,6 +361,33 @@ class GridTest(LiveProjectTest):
 
 
 class ObjectEditingTest(LiveProjectTest):
+    def test_edit_selected_body_properties(self):
+        with self.tracking_shot() as (app, _):
+            names = []
+            for i, body in enumerate(("static", "dynamic")):
+                size = [1, i+1, 1]
+                name = app.call("add_primitive", dict(kind="Box", dimensions=size))["selected_node"]
+                app.call("set_body", dict(name=name, body=body, shape="box", size=size,
+                                          friction=.25+i*.5, bounce=.1+i*.1, density=i+1))
+                names.append(name)
+            selection = app.call("toggle_selection", dict(name=names[0]))["selected_nodes"]
+
+            def bodies():
+                return [app.call("get_body", dict(name=n)) for n in names]
+
+            original = bodies()
+            result = app.call("set_body_properties", dict(bounce=.95))
+            self.assertEqual(result["selected_nodes"], selection)
+            self.assertEqual(bodies(), [dict(b, bounce=.95) for b in original])
+            with self.assertRaises(RuntimeError):
+                app.call("set_body_properties", dict(bounce=.2, friction=2))
+            self.assertEqual(bodies(), [dict(b, bounce=.95) for b in original])
+            plain = app.call("add_primitive", dict(kind="Box", dimensions=[1,1,1]))["selected_node"]
+            app.call("toggle_selection", dict(name=names[0]))
+            with self.assertRaisesRegex(RuntimeError, plain):
+                app.call("set_body_properties", dict(density=4))
+            self.assertEqual(bodies(), [dict(b, bounce=.95) for b in original])
+
     def test_selection_transform_uses_one_world_pivot_and_moves_descendants_once(self):
         with self.tracking_shot() as (app, _):
             box = dict(kind="Box", dimensions=[1, 1, 1])

@@ -1,3 +1,4 @@
+#include "project_archive.hpp"
 #include "scene_files.hpp"
 #include "app_control.hpp"
 #include "image_data.hpp"
@@ -42,7 +43,7 @@ class Assets {
             std::istringstream row(line);
             std::string key, value;
             if (row >> key && key == "shader" && row >> std::quoted(value) && !value.empty()) {
-                auto path = copy(source.parent_path() / fs::u8path(value),Kind::shader);
+                auto path = copy(projectAsset(source.parent_path(), fs::u8path(value)),Kind::shader);
                 output << "shader " << std::quoted(path.filename().generic_u8string()) << '\n';
             } else output << line << '\n';
         }

@@ -9,38 +9,71 @@
 
 namespace fs = std::filesystem;
 namespace {
-class Documents {
+// Read UTF-16 directly so supplementary characters survive the JNI boundary.
+fs::path documentPath(JNIEnv* env, jstring value) {
+    if (!value) throw std::runtime_error("Missing Android document path");
+    const auto length = env->GetStringLength(value);
+    std::u16string result(length, u'\0');
+    env->GetStringRegion(value, 0, length, reinterpret_cast<jchar*>(result.data()));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        throw std::runtime_error("Cannot read Android document path");
+    }
+    return fs::path(result);
+}
+
+struct LocalFrame {
+    JNIEnv* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+    LocalFrame() {
+        if (!env || env->PushLocalFrame(16) < 0) {
+            if (env) env->ExceptionClear();
+            throw std::runtime_error("Android JNI unavailable");
+        }
+    }
+    LocalFrame(const LocalFrame&) = delete;
+    ~LocalFrame() { env->PopLocalFrame(nullptr); }
+};
+
+class Documents : public LocalFrame {
+    template<class T>
+    T required(T value) {
+        check();
+        if (!value) throw std::runtime_error("Android document service unavailable");
+        return value;
+    }
+
   public:
-    JNIEnv *env = static_cast<JNIEnv *>(SDL_GetAndroidJNIEnv());
     jobject object;
     jclass type;
+
     Documents() {
-        env->PushLocalFrame(12);
-        jobject activity = static_cast<jobject>(SDL_GetAndroidActivity());
-        auto member = env->GetFieldID(env->GetObjectClass(activity), "documents",
-                                      "Ldev/mandala/toyfix/ProjectDocuments;");
-        object = env->GetObjectField(activity, member);
-        type = env->GetObjectClass(object);
+        auto activity = required(static_cast<jobject>(SDL_GetAndroidActivity()));
+        auto cls = required(env->GetObjectClass(activity));
+        auto member = required(env->GetFieldID(cls, "documents", "Ldev/mandala/toyfix/ProjectDocuments;"));
+        object = required(env->GetObjectField(activity, member));
+        type = required(env->GetObjectClass(object));
     }
-    ~Documents() { env->PopLocalFrame(nullptr); }
-    jmethodID method(const char *name, const char *signature) {
-        return env->GetMethodID(type, name, signature);
+    jmethodID method(const char* name, const char* signature) {
+        return required(env->GetMethodID(type, name, signature));
     }
-    jstring path(const fs::path &p) {
+    jstring path(const fs::path& p) {
         const auto text = p.u16string();
-        return env->NewString(reinterpret_cast<const jchar *>(text.data()), text.size());
+        if (text.size() > size_t(INT32_MAX)) throw std::runtime_error("Android path too long");
+        return required(env->NewString(reinterpret_cast<const jchar*>(text.data()), jsize(text.size())));
     }
     void check() {
         auto error = env->ExceptionOccurred();
-        if (!error)
-            return;
+        if (!error) return;
         env->ExceptionClear();
-        auto message = static_cast<jstring>(env->CallObjectMethod(
-            error, env->GetMethodID(env->GetObjectClass(error), "toString", "()Ljava/lang/String;")));
-        const char *text = env->GetStringUTFChars(message, nullptr);
-        std::string description = text;
-        env->ReleaseStringUTFChars(message, text);
-        throw std::runtime_error(description);
+        // Formatting a Java exception can itself fail. Never recurse into check().
+        auto cls = env->GetObjectClass(error);
+        auto method = cls ? env->GetMethodID(cls, "toString", "()Ljava/lang/String;") : nullptr;
+        auto message = method ? static_cast<jstring>(env->CallObjectMethod(error, method)) : nullptr;
+        if (env->ExceptionCheck() || !message) {
+            env->ExceptionClear();
+            throw std::runtime_error("Android document operation failed");
+        }
+        throw std::runtime_error(documentPath(env, message).u8string());
     }
 };
 class DescriptorBuffer final : public std::streambuf {
@@ -83,25 +116,21 @@ extern "C" JNIEXPORT void JNICALL Java_dev_mandala_toyfix_ToyFixActivity_documen
                                                                                         jint mode,
                                                                                         jstring selected) {
     std::string result;
-    if (selected) {
-        const auto *data = env->GetStringChars(selected, nullptr);
-        const fs::path path(
-            std::u16string(reinterpret_cast<const char16_t *>(data), env->GetStringLength(selected)));
-        env->ReleaseStringChars(selected, data);
-        result = path.u8string();
+    try {
+        if (selected) result = documentPath(env, selected).u8string();
+    } catch (const std::exception& e) {
+        SDL_Log("Android document selection failed: %s", e.what());
     }
     androidDocumentResult(static_cast<AndroidPicker>(mode), std::move(result));
 }
 
 bool isAndroidDocument(const fs::path &path) {
+    // A normal file must remain readable even when the Java picker is
+    // unavailable. ProjectDocuments creates its virtual files under getCacheDir().
     static const fs::path documentRoot = [] {
-        Documents d;
-        auto root = static_cast<jstring>(d.env->CallObjectMethod(d.object,d.method("rootPath","()Ljava/lang/String;")));
-        d.check();
-        const auto* text = d.env->GetStringChars(root,nullptr);
-        fs::path result(std::u16string(reinterpret_cast<const char16_t*>(text),d.env->GetStringLength(root)));
-        d.env->ReleaseStringChars(root,text);
-        return result;
+        const auto cache = SDL_GetAndroidCachePath();
+        if (!cache || !*cache) throw std::runtime_error("Android cache folder unavailable");
+        return fs::path(cache) / "project-documents";
     }();
     auto rel = path.lexically_normal().lexically_relative(documentRoot);
     return !rel.empty() && *rel.begin() != ".." && rel != ".";
@@ -146,7 +175,14 @@ ProjectInput::ProjectInput(const fs::path &path, std::ios::openmode mode) : std:
     auto input = std::make_unique<DescriptorBuffer>(fd);
     if (lseek(fd, 0, SEEK_CUR) < 0) {
         // Some providers deliver a pipe. The scene and FBX parsers also seek.
-        std::string bytes{std::istreambuf_iterator<char>(input.get()), {}};
+        constexpr size_t maxPipeBytes = 256 * 1024 * 1024;
+        std::string bytes;
+        std::array<char, 32768> chunk;
+        while (auto n = input->sgetn(chunk.data(), chunk.size())) {
+            if (size_t(n) > maxPipeBytes - bytes.size())
+                throw std::runtime_error("Android document exceeds the pipe buffer limit");
+            bytes.append(chunk.data(), size_t(n));
+        }
         document = std::make_unique<std::stringbuf>(bytes, std::ios::in);
     } else
         document = std::move(input);
