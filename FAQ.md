@@ -6,11 +6,19 @@ I wanted a small editor for the moment you wonder what a scene would look like i
 
 ## What does the non-profit commitment mean?
 
-I build ToyFix as a non-profit project. I want people to be able to make things with it, see how it works, and change it for their own experiments. The Linux and Windows releases are free to download. I release ToyFix’s original code under the MIT license. Bundled artwork and other third-party assets carry their own terms.
+I build ToyFix as a non-profit project. I want people to be able to make things with it, see how it works, and change it for their own experiments. The Linux, Windows and macOS releases are free to download. I release ToyFix’s original code under the MIT license. Bundled artwork and other third-party assets carry their own terms.
 
 ## Will ToyFix run on the computer I already have?
 
-I developed ToyFix on a second-hand commodity PC with Intel HD Graphics 530. I aim to keep ToyFix usable on commodity hardware. The desktop release targets ordinary x86-64 Linux and Windows machines with a graphics driver that supports OpenGL ES 3.0. Try the bundled chair scene to see how the viewport feels on your machine. Scene complexity, shader choice, and render resolution all affect performance.
+I developed ToyFix on a second-hand commodity PC with Intel HD Graphics 530. I aim to keep ToyFix usable on commodity hardware. On x86-64 Linux you’ll need an EGL driver with OpenGL ES 3.0 support. The x86-64 Windows download includes ANGLE. The universal Mac app runs on Apple Silicon and Intel Macs with Metal graphics and macOS 14 or later. Try opening the bundled `examples/tracking-shot.toyfix` and pressing **F12**, then **Space**, to see how playback feels on your machine. Scene complexity, shader choice, and render resolution all affect performance.
+
+## What do I send someone so they can open my project?
+
+Choose **Project → Save As (ZIP)** and give the copy a new name. Send that one `.toyfix` file. ToyFix opens it directly, with the textures, shaders, scripts and animation inside. An older text project still uses separate files until you make a packed copy.
+
+## Can I get my work back after a crash?
+
+Start ToyFix again. If a draft is available, choose **Recover** to open a copy, then save it under a new name. **Later** keeps the draft for another session. [How recovery works](https://toyfix.org/guide/#files).
 
 ## How does ToyFix compare with Blender?
 
@@ -28,4 +36,4 @@ When you make a clip, you decide how it looks and feels. Take the zombie watchin
 
 ## Do I need to write code or use an AI assistant?
 
-Both are entirely optional. Everything can be done with the UI using keyboard, mouse and touch.
+No. You can model, animate, run physics, record a take and export a video with the editor controls. For custom behaviour you can write YAML rules or Scheme scripts. A local MCP server lets an assistant work in the same scene when you choose to use one.

@@ -203,11 +203,11 @@ shared UI behavior in the BitGUI gallery before integrating it into ToyFix.
 - Launch development check windows with `--disable-save-warning` so they can be
   closed normally after the check. Omit it when testing the unsaved-changes prompt.
 - During Android release preparation, build the regular APK with `android/build-debug-apk.sh`
-  after each app change. If an authorized Android device is attached, install the update with
-  `adb -s SERIAL install -r build/android/toyfix-arm64-debug.apk` to preserve its app data.
-- Own the Android check cycle through ADB. Build with `android/build-debug-apk.sh --dev-check`,
-  install, launch, verify, stop and uninstall the test package as described in the README.
-  Use its isolated storage when the regular app has an open project.
+  after each app change. If an authorized target is attached, update `dev.mandala.toyfix`
+  from `build/android/toyfix-arm64-debug.apk` using the global Android deployment guidance.
+- For device checks, use `android/build-debug-apk.sh --dev-check` and the isolated
+  `dev.mandala.toyfix.devcheck` package as described in the README. Use this package
+  when the regular app has an open project. Remove the test package after the check.
 - Verify changes through their normal entry points. For live edits, use an actual
   ToyFix window connected through MCP. For rendering changes, inspect the
   viewport or decoded frames as appropriate. Check exported output when a change

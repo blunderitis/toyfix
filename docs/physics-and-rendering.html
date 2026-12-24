@@ -1,9 +1,9 @@
-ï»¿<!doctype html>
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ToyFix Physics, Timelines, and Rendering</title>
+<title>ToyFix 0.9 · Record physics and render a movie</title>
 <style>
 :root { color-scheme: dark; }
 body { margin: 2rem auto; padding: 0 1.2rem 3rem; max-width: 68rem; background: #14171d; color: #dee5ed; font: 1rem/1.6 system-ui, sans-serif; }
@@ -14,12 +14,16 @@ nav li { margin: .35rem 0; }
 h1, h2, h3 { color: #f1f5f9; line-height: 1.2; }
 h1 { margin-top: 0; }
 h2 { border-bottom: 1px solid #343d47; padding-bottom: .35rem; margin-top: 2.3rem; }
-a, code { color: #92e2ed; }
+a, code, kbd { color: #92e2ed; }
 pre { padding: .9rem; overflow: auto; background: #1c222b; }
 .table { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; }
 th, td { border-bottom: 1px solid #343d47; padding: .45rem .7rem; vertical-align: top; text-align: left; }
 @media (max-width: 45rem) { .layout { display: block; } nav { position: static; margin-bottom: 2rem; } }
+body { overflow-wrap: anywhere; }
+li + li { margin-top: .55rem; }
+nav { max-height: calc(100vh - 2rem); overflow: auto; }
+@media (max-width: 45rem) { nav { max-height: none; } }
 </style>
 </head>
 <body>
@@ -27,89 +31,77 @@ th, td { border-bottom: 1px solid #343d47; padding: .45rem .7rem; vertical-align
 <nav aria-label="Contents">
 <a href="index.html">ToyFix User Guide</a>
 <ul>
-<li><a href="#today">ToyFix today</a></li>
-<li><a href="#engine">Physics for renderers</a></li>
-<li><a href="#live">Interactive mode</a></li>
-<li><a href="#timeline">Timeline ownership</a></li>
-<li><a href="#movie">Movie rendering</a></li>
-<li><a href="#materials">Physics-driven shaders</a></li>
-<li><a href="#plan">Development plan</a></li>
-<li><a href="#sources">Technical reading</a></li>
+<li><a href="#today">Get the seven lessons</a></li>
+<li><a href="#engine">A crate on a lift</a></li>
+<li><a href="#live">Interactive controls</a></li>
+<li><a href="#timeline">Release a moving crate</a></li>
+<li><a href="#movie">Record, place and export</a></li>
+<li><a href="#materials">Record a material</a></li>
+<li><a href="#sensors">Sensors and timers</a></li>
+<li><a href="#fixes">Troubleshooting</a></li>
+<li><a href="#sources">Further reading</a></li>
 </ul>
 </nav>
 <main>
-<h1>Physics, timelines, and rendering</h1>
-<p>Use physics to generate motion and signals. Interactive mode can generate them in response to the player. For a movie, capture a take so the editor and exporter can sample that same performance at any frame. Keep the renderer focused on evaluating the camera, poses, materials, and shader time for the requested sample.</p>
-
-<h2 id="today">ToyFix today</h2>
-<p>ToyFix already runs rigid bodies in Interactive mode through qu3e, ReactPhysics3D, or Bullet3. The common rigid-body loop advances at 60 Hz. Flooded Relay Station samples two keyed materials from a live Bullet3 hinge angle. The zombie labs can bake a fall into a skeletal clip with <kbd>Enter</kbd>. Lesson 5 captures rigid-body poses and evaluated material properties. Today export evaluates the authored timeline and placed recorded takes.</p>
-
-<h2 id="engine">Physics for renderers</h2>
-<p>Think of a physics body as a pose plus velocities, mass and inertia. A collider is the geometry used to find contacts. A stair tread can use a box collider and a character can use a handful of capsules while retaining a detailed render mesh. The engine first finds pairs likely to touch, computes contacts for those pairs, then solves contacts and joints to update motion. A sleeping body has settled enough for the engine to skip much of its work until something wakes it.</p>
+<h1>Record physics and render a movie</h1>
+<p>In ToyFix 0.9 you can play the same collision from several camera angles. Run the experiment once, keep a take and place it on the movie timeline. You can then change the camera without repeating the collision.</p>
+<h2 id="today">Get the seven lessons</h2>
+<p><strong><a href="https://toyfix.org/guide/physics-tutorial-0.9.zip" download>Download the physics lessons for 0.9</a></strong> (ZIP, about 90 KB). Extract the whole archive. The lessons share files, including shaders used by lesson 5. Open <code>examples/physics-tutorial/01-lift.toyfix</code> in ToyFix. For lessons 2–7, open the matching subfolder. Each has a scene, a longer HTML walkthrough and short notes you can read with <kbd>F4</kbd>.</p>
+<p>On a touch screen use <strong>Project → Open</strong>, the gamepad to start a rehearsal and the controls on the bottom bar. On the Android development build choose <strong>Open project folder</strong> for an unpacked project. To take a lesson with its shared assets to another device, first open it on desktop and use <strong>Project → Save As (ZIP)</strong>. You can open that single <code>.toyfix</code> file directly.</p>
+<h2 id="engine">1. A crate on a lift</h2>
+<p>Scrub the movie from frame 25 to frame 73. The blue lift rises. The orange crate stays where you put it. Now return to the start, press <kbd>F5</kbd> and start movie playback with <kbd>Space</kbd>. This time the lift carries the crate.</p>
 <div class="table"><table>
-<thead><tr><th>Concept</th><th>ToyFix example</th></tr></thead>
+<thead><tr><th>Object</th><th>Body</th><th>What moves it</th></tr></thead>
 <tbody>
-<tr><td>Static body</td><td>The stair treads or station floor. They provide collision surfaces.</td></tr>
-<tr><td>Dynamic body</td><td>A canister or counterweight. The solver owns its motion while simulation is active.</td></tr>
-<tr><td>Kinematic body</td><td>A proposed timeline-driven elevator platform. The timeline supplies its target pose each tick, and moving contacts can push dynamic bodies.</td></tr>
-<tr><td>Joint</td><td>The relay floodgate hinge constrains motion to a single rotation axis.</td></tr>
-<tr><td>Sensor</td><td>The letter-office delivery detector reports overlaps without applying a collision response.</td></tr>
-<tr><td>Continuous collision detection (CCD)</td><td>The fast cyan capsule detects the thin flap between discrete samples. Use this selectively for small, fast bodies and thin obstacles.</td></tr>
+<tr><td>Floor and two guides</td><td>Static</td><td>They stay fixed and block the crate. A visible pillar needs a collider to stop a moving body.</td></tr>
+<tr><td>Lift</td><td>Kinematic</td><td>The movie supplies its pose. Its moving collider pushes the crate.</td></tr>
+<tr><td>Crate</td><td>Dynamic</td><td>Gravity, contact with the lift and a tap determine its motion.</td></tr>
 </tbody></table></div>
-<p>A one-off kick is an impulse. A motor or gravity acts over time. Restitution controls bounce, friction resists sliding, and inertia determines how readily a body rotates. Start by checking collider shape, size, mass ratios, and timestep when a setup behaves strangely. In Last Train, run both tracks before changing settings so you have a side-by-side baseline. <a href="https://www.reactphysics3d.com/documentation/">ReactPhysics3D user documentation</a>.</p>
-
-<h2 id="live">Interactive mode</h2>
-<p>Real time gives you irregular wall-clock intervals. Accumulate that elapsed time and spend it in fixed simulation ticks. Draw at the display cadence. If the simulation has trouble keeping up, bound its work per display frame. ToyFix currently caps the elapsed time fed to the common rigid-body loop after a stall, so a long stall can slow simulation relative to the wall clock. For movie capture, use controlled ticks and advance every tick.</p>
-<pre><code>mouse press â†’ queue impulse for a physics tick
-physics tick â†’ apply inputs â†’ step world â†’ collect contacts â†’ store poses and signals
-display      â†’ sample poses and signals â†’ render camera image â†’ optional postprocess</code></pre>
-<p>Keep the previous and current physics snapshots. For a smoother preview, interpolate position and use quaternion interpolation for rotation. Interpolating both poses and material signals with the same fraction keeps the gate and water color synchronized. This display technique usually adds up to about one simulation tick of latency. Picking should use the displayed pose. A physics ray query can still report the current collision state if the interface clearly distinguishes the two. <a href="https://www.reactphysics3d.com/documentation/">ReactPhysics3D time-stepping and interpolation guide</a>.</p>
-<p>Treat contact starts, contact ends, and sensor crossings as discrete events. A trigger should fire once when an overlap begins, even if four simulation ticks run before the next redraw or several redraws occur between ticks. Continuous values such as hinge angles can simply be sampled. Keep any authored shader time policy explicit. For a live installation it might advance with the run, while an edited shot uses the scene timeline.</p>
-
-<h2 id="timeline">Who owns each pose?</h2>
-<p>Give each transform a single writer at a given time. This prevents animation from teleporting a body back onto its track after the solver has moved it.</p>
+<p>Stop movie playback partway up with <kbd>Space</kbd>. The lift stops while the crate can still settle. Resume, wait for the top and tap the crate. Try the experiment again with a different push.</p>
+<h3>Edit a body</h3>
+<p>Return to editing with <kbd>Esc</kbd>. Select the crate and tap its physics label near the object name or press <kbd>O</kbd> then <kbd>B</kbd>. Change <strong>Push</strong> to alter the tap response. <strong>Starting motion</strong> sets the initial velocity and spin. Under <strong>Properties</strong>, bounce controls rebound and friction resists sliding.</p>
+<p>Changes take effect as you edit. The cyan Back row goes up one level. The × closes the panel. Undo reverses an edit. Tap a compatible mesh while the panel is open to switch targets. Use <strong>Multi</strong> or <kbd>Shift</kbd>+click to select both guides. A dash means the values differ. Changing a shared property updates both in one undo step.</p>
+<h2 id="live">Control an Interactive run</h2>
 <div class="table"><table>
-<thead><tr><th>Phase</th><th>Writer</th><th>Example</th></tr></thead>
+<thead><tr><th>Action</th><th>Keyboard</th><th>Result</th></tr></thead>
 <tbody>
-<tr><td>Before handoff</td><td>Authored track</td><td>A walking zombie or a platform rising toward a canister.</td></tr>
-<tr><td>During a live take</td><td>Physics for dynamic bodies, timeline for kinematic targets</td><td>The zombie falls while a separately authored camera move continues.</td></tr>
-<tr><td>After baking</td><td>Recorded take over its interval</td><td>Scrub directly to impact while still editing the camera cut and exposure.</td></tr>
+<tr><td>Gamepad</td><td><kbd>F5</kbd></td><td>Begin a rehearsal at the first movie frame. Return to editing with the gamepad or <kbd>Esc</kbd>.</td></tr>
+<tr><td>Movie playback</td><td><kbd>Space</kbd></td><td>Play or stop the movie clock in the lift lesson. Individual scripted projects can bind Space to another action.</td></tr>
+<tr><td>Pause / resume</td><td><kbd>P</kbd></td><td>Pause the simulation to inspect contact or resume it.</td></tr>
+<tr><td>Step</td><td><kbd>F8</kbd></td><td>Advance a paused Bullet3 run by one physics tick (1/60 second).</td></tr>
+<tr><td>Restart</td><td><kbd>F7</kbd></td><td>Restart from the first frame. During recording, confirm before discarding the previous attempt.</td></tr>
 </tbody></table></div>
-<p>For an animated-to-dynamic handoff, initialize the body from the evaluated pose and estimate linear and angular velocities from nearby animation samples. A moving body should carry its momentum into the solver. For a first general bake, use root-level rigid bodies, matching ToyFix’s current collider rules. Store translation and quaternion rotation in the captured take. If support expands to parented bodies later, convert the world-space physics pose to local space against the evaluated parent at the same sample time.</p>
-<p>Give a take an explicit start and end. During that interval, let it override the affected transform or property tracks. Outside it, use the authored tracks. At the final sample, decide whether the shot needs a hold or a handoff back to animation. Flag a take as stale when a relevant collider, initial pose, or recorded input changes. Camera edits and render-only effects should leave the take usable.</p>
-
-<h2 id="movie">Capture a take, then render it</h2>
+<p>Orbit with middle-drag, pan with Shift+middle-drag and zoom with the wheel. On touch screens drag to orbit, use two fingers to pan and pinch to zoom. To slow the experiment, open <strong>Physics → World settings → Simulation speed</strong> in the editor. The panel identifies the engine. Try <code>0.5</code> for half speed or <code>1</code> for normal speed.</p>
+<h2 id="timeline">2–3. Release a moving crate</h2>
+<p>Open <code>02-handoff.toyfix</code>. The crate starts under animation control. In Interactive mode, start the movie and tap the moving crate. It keeps its forward motion when physics takes over. Restart and wait until the crate has stopped at the green marker. The same nudge now sends it sideways.</p>
+<p>A <strong>switchable</strong> body can follow authored motion until release. To schedule a handoff, select the target in the editor, seek to a frame and choose <strong>Physics → Release cue</strong>. For a contact trigger, select the collider and the target together. Read the names in the command to check which body will be released.</p>
+<p>In <code>03-shuttle.toyfix</code> leave the movie stopped. An Interactive clip moves the crate. Tap the blue bar and watch the collision release the crate. The lesson’s settle rule returns the crate to its loop. For your own project, inspect <strong>Object → Behavior</strong> to see which rules drive a node.</p>
+<h2 id="movie">4. Record once and change the shot</h2>
+<p>Open <code>04-record-take.toyfix</code>. Return the movie playhead to frame 1 with <kbd>Ctrl+Home</kbd>. The editor remembers this position for placement when you finish the recording.</p>
 <ol>
-<li><strong>Record a rehearsal.</strong> Enter Interactive mode at a chosen playhead position. Press <kbd>Shift</kbd>+<kbd>F5</kbd> to request recording on entry. Store each simulation tick’s body poses, any required signal values, and tick-stamped cues.</li>
-<li><strong>Bake a timeline interval.</strong> Use the ragdoll bake as the interaction precedent. Initially save samples at the simulation cadence so a fast contact survives a 24 fps export. Keep the stored data in the scene bundle and give the user a clear way to remove or replace the take.</li>
-<li><strong>Scrub the result.</strong> The main timeline reads the captured samples directly. Jumping backward should give the same view as playing forward to that frame. Compare the rendered result against the live take at a few visible milestones.</li>
-<li><strong>Export with <kbd>Shift+F12</kbd>.</strong> At each output frame evaluate the camera cut, the baked poses, the material values, and scene shader time. Apply the project’s postprocess to the finished image and encode the result. Keep the filename and MP4 pipeline already used by ToyFix.</li>
+<li>Open <strong>Recording → Recording set</strong> (<kbd>F6</kbd>). Check that <code>Crate</code> and <code>Nudger</code> are included. Close the list.</li>
+<li>Choose <strong>Recording → Record Interactive take</strong> (<kbd>Shift+F5</kbd>). Tap the blue nudger and wait for the crate to settle and return to its loop.</li>
+<li>Tap the checkmark or press <kbd>Enter</kbd> to keep the take in the library. Choose <strong>Place at playhead</strong> or press <kbd>Enter</kbd> again. One strip now contains both actors.</li>
+<li>Scrub back and forth through the collision. Select the strip and use <kbd>Shift+Right</kbd> to move both actors one frame later. A take stores samples. For editable keys, animate a camera in a separate transform clip.</li>
+<li>On the movie timeline, seek to just before impact. Use the camera arrows to look through <code>Low_Camera</code>, then press <kbd>C</kbd> or open the camera button and choose the cut command. Press <kbd>F12</kbd> and play across the cut to see the shot change. The free editing viewport keeps its own view.</li>
+<li>Close the preview. Check the amber render markers, save the project, then choose <strong>Project → Export video</strong> (<kbd>Shift+F12</kbd>). See <a href="index.html#video">video export requirements</a>.</li>
 </ol>
-<p>For a scene that starts at frame 1, frame 2 at 24 fps is 1/24 s after frame 1. At 60 simulation ticks per second that falls at tick 2.5, so interpolate ticks 2 and 3. Frame 3 lands on tick 5. Recording every tick preserves the information needed to resample at other rates. It also leaves room for motion blur later, where several shutter samples can read the same take. Keep cuts and one-shot events discrete even when the pose between ticks is interpolated.</p>
-<p>A second useful workflow is an offline bake of authored cues. Put a release or impulse on a timeline frame, restart from a defined simulation origin, and step forward as fast as the engine allows. This gives repeatable shot staging without requiring a live mouse performance. Start from the same state each time and record the backend and tick rate. A fixed timestep helps repeatability, and a saved take preserves the actual results across engine or platform changes. If export starts midway through a shot, sample the existing take or pre-roll the offline simulation from its origin. <a href="https://github.com/bulletphysics/bullet3/blob/master/src/BulletDynamics/Dynamics/btDynamicsWorld.h">Bullet stepping interface</a>.</p>
-
-<h2 id="materials">Physics-driven shaders</h2>
-<p>Use a small set of artist-facing signals. A hinge angle, distance between contacts, or speed is a continuous input. A sensor crossing or impact is an event. Interpret them in scene data and continue using ordinary material uniforms in GLSL. The renderer needs the evaluated value and the sample time.</p>
-<div class="table"><table>
-<thead><tr><th>Lab</th><th>Mechanic</th><th>Visible result</th></tr></thead>
-<tbody>
-<tr><td>Flooded Relay Station</td><td>Map the gate angle from −4° to −49° onto local frames 1 to 49 (sample offsets 0 to 48). Clamp outside that range.</td><td>The window clouds and the caustics broaden. A rebound reverses the blend.</td></tr>
-<tr><td>Last Train</td><td>Measure spring-stop compression, or record one contact event and play a decay envelope.</td><td>Show the rubber and steel stops with distinct lengths of route-display flicker.</td></tr>
-<tr><td>Dead Letter Office</td><td>Separate flap impact from downstream sensor entry.</td><td>Flash the dispatch ring on contact and light the receipt lamp only on delivery.</td></tr>
-<tr><td>Notebook Stairs</td><td>Bake the existing ragdoll, then cut from the top landing to a low camera near the final step.</td><td>Review the same fall from both cameras with a consistent paper treatment.</td></tr>
-</tbody></table></div>
-<p>Lesson 5 records the evaluated properties at each output frame. Recolor the source response to change a future run. A placed take retains its captured uniform values through scrubbing and export.</p>
-
-<h2 id="plan">Suggested development order</h2>
-<ol>
-<li><strong>Finish Flooded Relay as a movie take.</strong> Record gate, weight, and canister poses with the shared material sample. Bake using the existing <kbd>Enter</kbd> convention, scrub through the release, save and reopen, then export a short MP4. Keep timing and body ownership clear before adding more signals.</li>
-<li><strong>Add one authored physics cue.</strong> Schedule the counterweight release on the main timeline. Verify that scrubbing across the cue has no side effects, and that baking from the beginning executes it once.</li>
-<li><strong>Add one kinematic collider.</strong> Animate a lift or moving platform through the existing transform tracks. Feed its pose to physics each tick and verify that a dynamic canister rides it and inherits motion on departure.</li>
-<li><strong>Extend only where a shot needs it.</strong> The two stop surfaces motivate an impact-driven material envelope. The relay motivates continuous signals. A future close-up might justify motion blur. These can share the same take and sampling model.</li>
-</ol>
-<p>For the first prototype, verify that a recorded take survives save and reopen, repeated seeks produce the same evaluated poses and material values, export from a later start frame matches the same frame in a full export, and camera or shader edits leave the captured motion intact. Measure CPU physics time and GPU render time separately with live postprocessing off and on. A costly screen shader and a solver that needs more substeps call for different fixes.</p>
-
-<h2 id="sources">Technical reading</h2>
+<p>If you chose <strong>Keep in library</strong>, open the library with <kbd>O</kbd> then <kbd>C</kbd>. Highlight the take and press <kbd>Shift+Enter</kbd> at the desired movie frame, or drag its name to the ruler. Deleting a placement leaves the take in the library.</p>
+<h2 id="materials">5. Record a material response</h2>
+<p>Open <code>05-material-take.toyfix</code>, select <code>Observation_Window</code> and press <kbd>O</kbd> then <kbd>C</kbd>. Inspect <code>OceanResponse</code>. The water changes from clear at local frame 1 to murky at frame 49. Close the clip with <kbd>Esc</kbd> and leave it in the library.</p>
+<p>Start recording and tap the orange counterweight above RELEASE. The hinge angle selects the material sample. The range from −4° to −49° maps to local frames 1 through 49 (sample offsets 0 through 48). Halfway through the swing you see frame 25. When the gate bounces back, the color reverses too.</p>
+<p>Keep the take, place it and scrub. The recorded material values travel with the recorded poses. Editing the source clip changes a future run. The existing take keeps the response you captured.</p>
+<h2 id="sensors">6–7. Sensors and timers</h2>
+<p>In <code>06-inspection-gate.toyfix</code> the crate slides through a sensor. The sensor reports an overlap and lets the crate pass. Pause just before the cyan posts, then step until the display changes to scanning. The timer clears the crate after 1.6 seconds of simulation time.</p>
+<p>In <code>07-loading-bay.toyfix</code>, wait for the orange parcel to stop at the yellow marker. Press <kbd>Space</kbd> to admit it. A 600 ms clip raises the gate. A 650 ms timer dispatches the parcel. The second sensor counts its delivery. Try pausing during opening and stepping through the delay.</p>
+<h2 id="fixes">Troubleshooting</h2>
+<ul>
+<li><strong>Missing Physics or Recording menu?</strong> Turn on <strong>Window → Show physics controls</strong> (<kbd>F9</kbd> then <kbd>B</kbd>). This restores the shortcuts too.</li>
+<li><strong>Collider rejected after scaling?</strong> Review <strong>Apply Scale + Retry</strong>. It bakes scale into the mesh and fits the collider. <strong>Detach + Apply Scale</strong> also removes the parent. Undo reverses the repair.</li>
+<li><strong>Crate passes through a wall?</strong> Check the wall’s body type, collider dimensions and Sensor setting. Use a static body for a fixed obstacle and try <strong>Fit to mesh</strong>.</li>
+<li><strong>Nothing moves in the export?</strong> Scrub the movie in Edit mode. Check that the take has a strip inside the render range and that you saved the placement. Export reads the movie without replaying your taps.</li>
+</ul>
+<h2 id="sources">Further reading</h2>
 <ul>
 <li><a href="https://www.reactphysics3d.com/documentation/">ReactPhysics3D user documentation</a> covers body types, collider setup, joints, and interpolation.</li>
 <li><a href="https://github.com/bulletphysics/bullet3/blob/master/src/BulletDynamics/Dynamics/btDynamicsWorld.h">Bullet dynamics world interface</a> documents fixed step and substep parameters.</li>
