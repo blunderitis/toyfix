@@ -23,7 +23,11 @@ void VideoExport::launch(bool checkOnly, const std::filesystem::path& scene, con
     const auto executable = (folder / "toyfix.exe").u8string();
 #else
     const char* python = "python3";
-    const auto executable = (folder / "toyfix").u8string();
+    auto executable = (folder / "toyfix").u8string();
+#ifdef __APPLE__
+    const auto bundled = folder / ".." / "MacOS" / "toyfix";
+    if (std::filesystem::is_regular_file(bundled)) executable = bundled.lexically_normal().u8string();
+#endif
 #endif
     const auto script = folder / "render_video.py";
     if (!std::filesystem::is_regular_file(script))

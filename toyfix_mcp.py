@@ -317,6 +317,8 @@ class ToyFix:
     def __init__(self, executable):
         self.executable = executable
         self.directory = executable.parent / "live"
+        if sys.platform == "darwin":
+            self.directory = Path.home() / "Library/Application Support/ToyFix/ToyFix/live"
         self.window_id = None
 
     def windows(self):
@@ -825,6 +827,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     executable = "toyfix.exe" if os.name == "nt" else "toyfix"
     bundled = ROOT / executable
+    if sys.platform == "darwin" and ROOT.name == "Resources":
+        bundled = ROOT.parent / "MacOS" / executable
     parser.add_argument("--app", type=Path,
                         default=bundled if bundled.is_file() else ROOT / "build" / "clang" / executable)
     args = parser.parse_args()

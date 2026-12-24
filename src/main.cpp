@@ -20,6 +20,11 @@ public:
 
     void open(int width = 960, int height = 600, bool exportVideo = false, bool startHidden = false) {
         SDL_SetHint(SDL_HINT_OPENGL_ES_DRIVER, "1");
+#ifdef __APPLE__
+        // SDL loads these libraries separately from the executable's GL imports.
+        SDL_SetHint(SDL_HINT_EGL_LIBRARY, "@executable_path/../Frameworks/liblibEGL_angle.dylib");
+        SDL_SetHint(SDL_HINT_OPENGL_LIBRARY, "@executable_path/../Frameworks/liblibGLESv2_angle.dylib");
+#endif
         // We handle the window close request ourselves. A second quit event
         // would immediately reopen the unsaved-changes dialog after Cancel.
         SDL_SetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
@@ -160,7 +165,15 @@ int main(int argc, char** argv) {
         if (const char* base = SDL_GetBasePath()) {
             const auto folder = fs::u8path(base);
             try {
-                control.start(folder / "live", controlled ? *cmd.liveId : newWindowId());
+                // Keep the signed app bundle read-only, including during MCP sessions.
+#ifdef __APPLE__
+                std::unique_ptr<char, decltype(&SDL_free)> preferences(SDL_GetPrefPath("ToyFix", "ToyFix"), SDL_free);
+                if (!preferences) throw std::runtime_error(SDL_GetError());
+                const auto mailbox = fs::u8path(preferences.get()) / "live";
+#else
+                const auto mailbox = folder / "live";
+#endif
+                control.start(mailbox, controlled ? *cmd.liveId : newWindowId());
             } catch (const std::exception& error) {
                 if (controlled)
                     throw;

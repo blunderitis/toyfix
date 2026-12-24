@@ -1,69 +1,90 @@
-name: Desktop builds
-on: [workflow_dispatch, push]
+name: macOS release
+on:
+  push:
+    branches: [release/macos-0.9]
+  workflow_dispatch:
 permissions:
   contents: read
+
 jobs:
-  desktop:
+  mac:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022]
-    runs-on: ${{ matrix.os }}
+        include:
+          - runner: macos-15
+            cpu: arm64
+          - runner: macos-15-intel
+            cpu: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      ANGLE_ROOT: ${{ github.workspace }}/angle
+      VCPKG_REV: d0701455df68ca4c2ca6267a43eec1513a4dc96f
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           submodules: true
           path: toyfix
-      - uses: actions/checkout@v4
+          persist-credentials: false
+      - uses: actions/checkout@v5
         with:
           repository: blunderitis/plague-scheme
           ref: dbdc62139db9bd820a35db12488a037e7b0895c9
           path: plague-scheme
-      - if: runner.os == 'Linux'
-        uses: actions/checkout@v4
+          persist-credentials: false
+      - uses: actions/checkout@v5
         with:
           repository: libsdl-org/SDL
           ref: f00dc919ca35b9756316e86c4777392de442f9b2
           path: SDL
-      - if: runner.os == 'Linux'
-        working-directory: toyfix
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y libgles-dev libegl-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxss-dev libxtst-dev libdrm-dev libgbm-dev libdecor-0-dev libxi-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dri xvfb ffmpeg
-          cmake --preset clang -DTOYFIX_SDL_SOURCE="$GITHUB_WORKSPACE/SDL" -DSDL_STATIC=ON -DSDL_SHARED=OFF -DSDL_TEST_LIBRARY=OFF
-          cmake --build --preset clang --target toyfix --parallel 3
-          bash packaging/desktop.sh
-          cd build/release/ToyFix-*-linux-x86_64
-          xvfb-run -a python3 render_video.py ./toyfix examples/startup-chair.toyfix "$RUNNER_TEMP/chair.mp4"
-          ffmpeg -v error -i "$RUNNER_TEMP/chair.mp4" -f null -
-      - if: runner.os == 'Windows'
-        uses: msys2/setup-msys2@v2
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        id: angle
         with:
-          msystem: CLANG64
-          update: true
-          install: >-
-            mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-cmake mingw-w64-clang-x86_64-ninja
-            mingw-w64-clang-x86_64-sdl3 mingw-w64-clang-x86_64-angleproject p7zip
-      - if: runner.os == 'Windows'
-        working-directory: toyfix
-        shell: msys2 {0}
+          path: angle
+          key: angle-metal-${{ matrix.cpu }}-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ env.VCPKG_REV }}
+      - name: Build ANGLE for Metal
+        if: steps.angle.outputs.cache-hit != 'true'
         run: |
-          cmake --preset clang -DGLES3_LIBRARY="$(cygpath -m /clang64)"/lib/libGLESv2.dll.a -DGLES3_INCLUDE_DIR="$(cygpath -m /clang64)"/include
-          cmake --build --preset clang --target toyfix --parallel 3
-          bash packaging/desktop.sh
-      - if: runner.os == 'Windows'
+          git init -q "$RUNNER_TEMP/vcpkg"
+          cd "$RUNNER_TEMP/vcpkg"
+          git fetch -q --depth 1 https://github.com/microsoft/vcpkg "$VCPKG_REV"
+          git checkout -q FETCH_HEAD
+          ./bootstrap-vcpkg.sh -disableMetrics
+          triplet="${{ matrix.cpu }}-toyfix"
+          mkdir "$RUNNER_TEMP/triplets"
+          cat >"$RUNNER_TEMP/triplets/$triplet.cmake" <<TRIPLET
+          set(VCPKG_TARGET_ARCHITECTURE ${{ matrix.cpu }})
+          set(VCPKG_CRT_LINKAGE dynamic)
+          set(VCPKG_LIBRARY_LINKAGE dynamic)
+          set(VCPKG_CMAKE_SYSTEM_NAME Darwin)
+          set(VCPKG_OSX_ARCHITECTURES $(uname -m))
+          set(VCPKG_OSX_DEPLOYMENT_TARGET $MACOSX_DEPLOYMENT_TARGET)
+          set(VCPKG_BUILD_TYPE release)
+          TRIPLET
+          ./vcpkg install "angle[metal]:$triplet" --overlay-triplets="$RUNNER_TEMP/triplets"
+          mv "installed/$triplet" "$ANGLE_ROOT"
+      - uses: actions/cache/save@v4
+        if: steps.angle.outputs.cache-hit != 'true'
+        with:
+          path: angle
+          key: ${{ steps.angle.outputs.cache-primary-key }}
+      - name: Build editor and tests
         working-directory: toyfix
-        shell: pwsh
         run: |
-          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress }
-          Set-Location (Get-Item build/release/ToyFix-*-windows-x86_64).FullName
-          python render_video.py ./toyfix.exe examples/startup-chair.toyfix "$env:RUNNER_TEMP/chair.mp4"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ffmpeg -v error -i "$env:RUNNER_TEMP/chair.mp4" -f null -
+          cmake --preset clang -DTOYFIX_SDL_SOURCE="$GITHUB_WORKSPACE/SDL" \
+            -DSDL_STATIC=ON -DSDL_SHARED=OFF -DSDL_TEST_LIBRARY=OFF \
+            -DGLES3_INCLUDE_DIR="$ANGLE_ROOT/include" -DGLES3_LIBRARY="$ANGLE_ROOT/lib/liblibGLESv2_angle.dylib" \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_INSTALL_RPATH='@executable_path/../Frameworks'
+          cmake --build --preset clang --target toyfix toyfix_checks --parallel 3
+          DYLD_LIBRARY_PATH="$ANGLE_ROOT/lib" build/clang/toyfix_checks
+      - name: Bundle and test
+        working-directory: toyfix
+        run: bash packaging/macos.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: desktop-${{ runner.os }}
-          path: |
-            toyfix/build/release/*.zip
-            toyfix/build/release/*.tar.gz
+          name: macos-${{ matrix.cpu }}
+          path: toyfix/build/release/*.zip
           if-no-files-found: error
