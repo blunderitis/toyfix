@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-26
+          - runner: macos-15
             cpu: arm64
           - runner: macos-15-intel
             cpu: x64
@@ -40,7 +40,7 @@ jobs:
           ref: f00dc919ca35b9756316e86c4777392de442f9b2
           path: SDL
           persist-credentials: false
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v5
         id: angle
         with:
           path: angle
@@ -66,7 +66,7 @@ jobs:
           TRIPLET
           ./vcpkg install "angle[metal]:$triplet" --overlay-triplets="$RUNNER_TEMP/triplets"
           mv "installed/$triplet" "$ANGLE_ROOT"
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v5
         if: steps.angle.outputs.cache-hit != 'true'
         with:
           path: angle
@@ -80,11 +80,35 @@ jobs:
             -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_INSTALL_RPATH='@executable_path/../Frameworks'
           cmake --build --preset clang --target toyfix toyfix_checks --parallel 3
           DYLD_LIBRARY_PATH="$ANGLE_ROOT/lib" build/clang/toyfix_checks
-      - name: Bundle and test
+      - name: Stage native app
         working-directory: toyfix
         run: bash packaging/macos.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-${{ matrix.cpu }}
-          path: toyfix/build/release/*.zip
+          name: native-${{ matrix.cpu }}
+          path: toyfix/build/release/*.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  universal:
+    needs: mac
+    # The hosted Intel machines lack a usable EGL display. Exercise the
+    # Intel slice under Rosetta on the same Metal display as the ARM one.
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          merge-multiple: true
+          path: build/release
+      - name: Sign and test both architectures
+        run: bash packaging/macos_universal.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal
+          path: build/release/*.zip
           if-no-files-found: error

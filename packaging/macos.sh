@@ -2,7 +2,7 @@
 # Run after the clang preset build with static SDL3 and ANGLE from vcpkg.
 set -euo pipefail
 version=$(sed -n 's/^project(ToyFix VERSION \([0-9.]*\) LANGUAGES.*/\1/p' CMakeLists.txt)
-name="ToyFix-$version-macos-$(uname -m)"
+
 mkdir -p build/tmp build/release
 work=$(mktemp -d "$PWD/build/tmp/mac.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -61,16 +61,4 @@ for file in "$exe" "$frameworks"/*.dylib; do
         exit 1
     fi
 done
-for lib in "$frameworks"/*.dylib; do codesign --force --sign - "$lib"; done
-codesign --force --sign - "$app"
-codesign --verify --deep --strict --verbose=2 "$app"
-
-# Run outside the build tree. No environment library search paths may be needed.
-(
-    cd "$work"
-    unset DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH
-    "$exe" --info "$resources/examples/tracking-shot.toyfix"
-    python3 -B "$OLDPWD/packaging/macos_check.py" "$app"
-)
-codesign --verify --deep --strict "$app"
-ditto -c -k --norsrc --keepParent "$app" "build/release/$name.zip"
+tar -cf "build/release/$(uname -m).tar" -C "$work" ToyFix.app
