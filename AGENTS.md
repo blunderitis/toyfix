@@ -192,8 +192,8 @@ shared UI behavior in the BitGUI gallery before integrating it into ToyFix.
 ## Verification
 
 - Configure with `cmake --preset clang` and build with
-  `cmake --build --preset clang`. See the README for SDL and Windows toolchain
-  setup.
+  `cmake --build --preset clang`. See `docs/development.md` for SDL and Windows
+  toolchain setup.
 - **Hard requirement:** Always build the main executable in `build/clang/`
   (`build/clang/toyfix.exe` on Windows). Before rebuilding, close any running
   instances of that executable yourself and wait for them to exit. Try a normal
@@ -206,7 +206,7 @@ shared UI behavior in the BitGUI gallery before integrating it into ToyFix.
   after each app change. If an authorized target is attached, update `dev.mandala.toyfix`
   from `build/android/toyfix-arm64-debug.apk` using the global Android deployment guidance.
 - For device checks, use `android/build-debug-apk.sh --dev-check` and the isolated
-  `dev.mandala.toyfix.devcheck` package as described in the README. Use this package
+  `dev.mandala.toyfix.devcheck` package as described in `docs/development.md`. Use this package
   when the regular app has an open project. Remove the test package after the check.
 - Verify changes through their normal entry points. For live edits, use an actual
   ToyFix window connected through MCP. For rendering changes, inspect the
